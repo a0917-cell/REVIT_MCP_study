@@ -1,0 +1,54 @@
+# Plan: DWG 翻模稽核（對應 `specs/dwg-import-audit.md`，D1–D3 已定案）
+
+分支：從 `sync/2026-10` @e4d0220 開 `feat/dwg-import-audit`（fork `a0917-cell`，先不提上游）
+
+## 讀過的程式碼
+
+| 檔 | 跟這次的關係 |
+|---|---|
+| `MCP/Core/DwgBeamExecutor.cs:409-428` | 梁中心線 = 雙線重疊段 `overlapMin..overlapMax` 的中線；Z 取樓層標高 |
+| `MCP/Core/DwgColumnExecutor.cs:671-760` | `FindWorkerScript` 依序找「DLL 同層 → 往上 6 層的 `bridge/python/skills` → `%APPDATA%\RevitMCP`」；用 `FileName="python"` 啟動 worker，等待 20 秒；`IsLinked` 加上 `GetExternalFileReference` 反查路徑 |
+| `MCP/Core/Commands/CommandExecutor.GridFromDwg.cs:68-77` | 軸線名稱依排序自動編號，不讀泡泡文字 |
+| `MCP/Core/CommandExecutor.cs:888-897` | dispatch 的 switch case，新 case 加在這附近 |
+| `bridge/python/skills/ezdxf_worker.py` | 只讀 modelspace 的 TEXT／MTEXT，**不炸開 INSERT**；`$INSUNITS` 換算表可以參考 |
+| `MCP-Server/src/tools/dwg-column-tools.ts`、`index.ts:88-91` | TS 註冊範本；`full`／`architect`／`structural` 三個 profile 都要加 |
+| `scripts/gen-tools-index.py:37` | module→category 對照表，新 module 要放進分類 B，否則會拒絕產生 |
+| `tests/README.md` | 現有測試是 C# console harness，只能在本機跑；**CI 不跑任何 Python 測試** |
+| `.gemini/scripts/revit-build-deploy.ps1:134` | 本機部署到 ProgramData，**不會複製任何 worker** |
+
+## Spec 修正
+
+- **S1**：AC5 寫「可在 CI 測」，跟現況不符。改成「免 Revit、本機 CPython 跑 `python -m unittest`」，CI 不跑。
+- **S2（既有問題，順手修）**：本機 DLL 在 ProgramData，`FindWorkerScript` 往上 6 層找不到 repo，`%APPDATA%\RevitMCP` 裡也沒有 worker。也就是說，**這台機器的模式 C 柱號對應現在就無法運作**。T11 會一併修。
+
+## 任務
+
+- [x] T0：把 ezdxf 裝進 Python 3.12（`py -3.12 -m pip install ezdxf` → 1.4.3）。原本計畫的「系統 python 3.11」是誤判：PATH 上的 `python` 其實是 hermes-agent 的 venv（3.11，沒有 pip），Revit 用 `FileName="python"` 啟動時也會撞到它，這又是模式 C 失效的另一個原因。所以 T9 的直譯器解析順序改為 `REVITMCP_PYTHON` → `py -3` → `python`（2026-10-30 使用者定案）
+- [x] T1：`dwg_audit_worker.py` 骨架加柱的整條路徑：讀 DXF（LWPOLYLINE／LINE 組成的矩形、CIRCLE），套用輸入 JSON 的 transform，比對中心點、b×h、寬深對調，輸出缺漏（附理由）與多出；`make_audit_fixture.py` 產生合成 DXF、Revit 端 JSON 與 `EXPECTED` — done when：柱的部分符合 AC1，圖層名稱給錯時符合 AC3（depends: T0）⚠ **C#↔Python 的 JSON 契約在這裡定**，帶 `schema: 1` 欄位；兩端同一個 commit 改，回退就是 revert 該 commit
+- [ ] T2：柱改用 INSERT 圖塊（`virtual_entities` 炸開，含巢狀圖塊）— done when：AC2（depends: T1）
+- [ ] T3：梁：雙線配對出中心線、端點 ≤50mm 配對、平行加重疊 ≥50%、「DWG 單線未建」、中心線覆蓋率 — done when：梁的部分符合 AC1（depends: T1）
+- [ ] T4：軸線：共線配對、泡泡（CIRCLE 內的文字或 ATTRIB，D3）、名稱比對 — done when：軸號跳號 1,2,4 的 fixture 報出「名稱不符」（depends: T1）
+- [ ] T5：標籤→型別比對（D2），柱、梁共用一支函式；標籤取構件最近的文字 — done when：`B1`→`B1_50 x 70` 判一致，`B1`→`B10_…` 和 `b1`→`B1_…` 判不符（depends: T1, T3）
+- [ ] T6：單位與錯位守衛：`$INSUNITS` 換算；`=0` 時試 mm/cm/m，取配對數最多的比例並在摘要回報；柱的中位偏移 >500mm 時發警示，不輸出逐筆差異 — done when：AC4（depends: T1）⚠ ImportInstance transform 本身是否已含單位縮放還沒確認，要到 T12 實機驗
+- [ ] T7：寫 `issues.csv`（含 DXF handle、ElementId、空白 `verdict` 欄）；摘要每一類都附 N／M／K 分母 — done when：fixture 輸出的 CSV 列數等於 `EXPECTED` 的差異總數（depends: T2–T6）
+- [ ] T8：mutation 探針：每個守衛（0 項、錯位、對調、單線、D2 邊界）各改壞一次，測試必須轉紅 — done when：探針全數被抓到，紀錄寫進 plan 末尾（depends: T7）
+- [ ] T9：`MCP/Core/DwgAuditExecutor.cs`：找連結 CAD 與其路徑、transform，依 D1 收集該樓層、落在 CAD 範圍內的結構柱、梁、軸線（含柱的旋轉與型別寬深），寫暫存 JSON；依 `REVITMCP_PYTHON` → `py -3` → `python` 的順序啟動 worker（stdout 以 UTF-8 讀取；worker 輸出已是 ASCII）；回傳結果；`CommandExecutor.cs` 加 case — done when：`dotnet build -c Release.R23` 0 errors（depends: T1 契約）
+- [ ] T10：`dwg-audit-tools.ts`（`readOnlyHint: true`）、`index.ts` 三個 profile、`gen-tools-index.py` 分類 B、重新產生 `tools-index.html` — done when：`npm run build` 加上 `gen-tools-index.py --check` 都通過（depends: T9）
+- [ ] T11：`.gemini/scripts/revit-build-deploy.ps1` 把 `bridge/python/skills/*.py` 複製到 DLL 同層 — done when：部署後 ProgramData 的 `RevitMCP\` 底下有兩支 worker（depends: —，可和 T1–T10 並行；不同 repo，各自 commit）
+- [ ] T12：實機冒煙：新開一個空專案，連結合成 DXF，跑三支翻模工具，再跑 `audit_dwg_import` — done when：差異清單和 `EXPECTED` 對得上，並確認 T6 的 transform 假設（depends: T9–T11）⚠ 改完 TS schema 要**重啟 Claude session** 才會看到新工具；部署時一律帶 `-ProjectRoot`
+- [ ] T13：`domain/dwg-import-audit.md` SOP、`CODE_MAP.md` 新增一行、`verify-qaqc.ps1` 全綠 — done when：verify-qaqc 0 FAIL（depends: T10）
+- [ ] T14：實機 DWG 驗收（AC7）：使用者提供路徑，DWG 需要 ODA File Converter — done when：`issues.csv` 每一列都填了 `verdict`，並統計「工具錯」的筆數（depends: T12；blocked：DWG 路徑、ODA）⚠ ODA 是免費下載，但要先確認是否需要註冊或接受授權條款
+
+## 紀錄
+
+**T1（2026-10-30）**：`bridge/python/skills/dwg_audit_worker.py` 與 `tests/python/`（13 項測試，`py -3 -m unittest discover -s tests/python`）。fixture 共 15 個柱案例，涵蓋每一種狀態，另有 1 個過小、1 個重複、2 個開放圖元。
+
+**mutation 探針：12 個，第二輪 12 個全數抓到。** 第一輪有兩個存活，各自暴露一個問題：
+- M4：正方形的特例分支是死碼。一般路徑本來就同時接受 0° 和 90°，所以已經刪掉，改在 docstring 說明理由。
+- M12：拿掉一對一配對時，測試依然全綠。原因是 fixture 從來沒有出現兩個 Revit 柱搶同一個 DWG 矩形的情形。已補上 `double_built` 案例，模擬翻模工具執行兩次的狀況，這在實際作業中確實會發生。
+
+T2 前已知的缺口：圖層上的 INSERT 目前只計數（`skippedInserts`，並附警示），不會讀取內容。
+
+## 並行性
+
+T1 之後，T2–T6 邏輯上互相獨立，但都寫同一支 worker 檔，所以**依序做**。T11 是另一個 repo，可以並行。T9 只依賴 T1 的契約，可以在 T3–T8 期間做。

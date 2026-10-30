@@ -1,0 +1,159 @@
+"""Tests for bridge/python/skills/dwg_audit_worker.py.
+
+Run (needs ezdxf; Revit not required):
+    py -3 -m unittest discover -s tests/python -v
+
+The end-to-end cases run the worker as a subprocess so the CLI, the JSON contract and the
+exit codes are exercised, not just the functions behind them.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+WORKER = os.path.join(ROOT, "bridge", "python", "skills", "dwg_audit_worker.py")
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(WORKER))
+
+import make_audit_fixture as F  # noqa: E402
+import dwg_audit_worker as W  # noqa: E402
+
+
+def run_worker(in_path):
+    p = subprocess.run([sys.executable, WORKER, in_path], capture_output=True)
+    out = p.stdout.decode("utf-8")
+    return p.returncode, (json.loads(out) if out.strip() else None), p.stderr.decode("utf-8", "replace")
+
+
+class EndToEndColumns(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def audit(self, **kw):
+        code, out, err = run_worker(F.build(self.tmp, **kw))
+        self.assertIsNotNone(out, err)
+        return code, out
+
+    def check_columns(self, out):
+        col = out["kinds"]["column"]
+        E = F.EXPECTED
+        self.assertEqual(col["status"], E["status"])
+        self.assertEqual(col["counts"], {"dwg": E["dwg"], "revit": E["revit"], "paired": E["paired"]})
+        self.assertEqual(col["excluded"], E["excluded"])
+        self.assertEqual(col["duplicates"], E["duplicates"])
+        self.assertEqual(col["openGeometry"], E["open_geometry"])
+        reasons = {}
+        for i in out["issues"]:
+            if i["kind"] == "column" and i["status"] == "missing":
+                reasons[i["reason"]] = reasons.get(i["reason"], 0) + 1
+        self.assertEqual(reasons, E["missing_reasons"])
+
+    def test_seeded_column_differences(self):
+        code, out = self.audit()
+        self.assertEqual(code, 0)
+        self.assertEqual(out["schema"], 1)
+        self.check_columns(out)
+
+    def test_issue_rows_identify_both_sides(self):
+        code, out = self.audit()
+        issues =[i for i in out["issues"] if i["kind"] == "column"]
+        non_match = sum(v for k, v in F.EXPECTED["status"].items() if k != "match")
+        self.assertEqual(len(issues), non_match)
+        for i in issues:
+            if i["status"] in ("missing",):
+                self.assertTrue(i["dwgHandle"])
+                self.assertIsNone(i["revitId"])
+            elif i["status"] == "extra":
+                self.assertIsNone(i["dwgHandle"])
+                self.assertIsNotNone(i["revitId"])
+            else:
+                self.assertTrue(i["dwgHandle"])
+                self.assertIsNotNone(i["revitId"])
+
+    def test_drawing_in_cm_gives_same_result(self):
+        code, out = self.audit(insunits=5)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["cad"]["unitScaleMm"], 10.0)
+        self.check_columns(out)
+
+    def test_wrong_layer_is_a_failure_not_a_pass(self):
+        code, out = self.audit(layer="NO-SUCH-LAYER")
+        self.assertEqual(code, 3)
+        self.assertEqual(out["kinds"]["column"]["fail"], "0 items compared")
+        self.assertIn("S-COL", out["kinds"]["column"]["layersAvailable"])
+
+    def test_unaudited_kinds_are_marked(self):
+        code, out = self.audit()
+        self.assertFalse(out["kinds"]["beam"]["audited"])
+        self.assertFalse(out["kinds"]["grid"]["audited"])
+
+    def test_schema_mismatch_is_an_error(self):
+        in_path = F.build(self.tmp)
+        with open(in_path, encoding="utf-8") as f:
+            data = json.load(f)
+        data["schema"] = 99
+        with open(in_path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        code, out, err = run_worker(in_path)
+        self.assertEqual(code, 1)
+        self.assertIn("schema", out["error"])
+
+    def test_missing_cad_file_is_an_error(self):
+        in_path = F.build(self.tmp)
+        os.remove(os.path.join(self.tmp, "fixture.dxf"))
+        code, out, err = run_worker(in_path)
+        self.assertEqual(code, 1)
+        self.assertFalse(out["success"])
+
+    def test_stdout_is_ascii(self):
+        # Revit reads the pipe with a non-UTF-8 default on this platform; escapes keep it lossless.
+        in_path = F.build(self.tmp, layer="柱-不存在")
+        p = subprocess.run([sys.executable, WORKER, in_path], capture_output=True)
+        p.stdout.decode("ascii")
+        self.assertIn("柱-不存在", json.loads(p.stdout)["kinds"]["column"]["layer"])
+
+
+class Geometry(unittest.TestCase):
+    def test_rectangle_is_rect(self):
+        s = W.classify_polygon([(0, 0), (600, 0), (600, 800), (0, 800)])
+        self.assertEqual(s["shape"], "rect")
+        self.assertAlmostEqual(sorted([s["l1"], s["l2"]])[0], 600, places=3)
+
+    def test_l_shape_is_not_rect(self):
+        pts = [(0, 0), (800, 0), (800, 300), (300, 300), (300, 800), (0, 800)]
+        self.assertEqual(W.classify_polygon(pts)["shape"], "non_rect")
+
+    def test_small_chamfer_is_still_rect(self):
+        c, hs = 50, 350
+        pts = [(-hs + c, -hs), (hs - c, -hs), (hs, -hs + c), (hs, hs - c),
+               (hs - c, hs), (-hs + c, hs), (-hs, hs - c), (-hs, -hs + c)]
+        s = W.classify_polygon(pts)
+        self.assertEqual(s["shape"], "rect")
+        self.assertAlmostEqual(s["l1"], 700, places=3)
+
+    def test_orientation_rules(self):
+        # dwg rect 600 along 0 deg, 800 along 90 deg
+        rect = {"l1": 600.0, "l2": 800.0, "angle": 0.0}
+        self.assertEqual(W.column_shape_status(rect, {"b": 600, "h": 800, "rotationDeg": 0}), None)
+        self.assertEqual(W.column_shape_status(rect, {"b": 800, "h": 600, "rotationDeg": 90}), None)
+        self.assertEqual(W.column_shape_status(rect, {"b": 800, "h": 600, "rotationDeg": 0}), "swapped")
+        self.assertEqual(W.column_shape_status(rect, {"b": 600, "h": 900, "rotationDeg": 0}), "size_mismatch")
+        self.assertEqual(W.column_shape_status(rect, {"b": 600, "h": 800, "rotationDeg": 30}), "rotation_mismatch")
+        self.assertEqual(W.column_shape_status(rect, {"b": 600, "h": 800, "rotationDeg": 180}), None)
+
+    def test_square_ignores_quarter_turns_but_not_others(self):
+        sq = {"l1": 700.0, "l2": 700.0, "angle": 0.0}
+        self.assertEqual(W.column_shape_status(sq, {"b": 700, "h": 700, "rotationDeg": 90}), None)
+        self.assertEqual(W.column_shape_status(sq, {"b": 700, "h": 700, "rotationDeg": 45}), "rotation_mismatch")
+
+
+if __name__ == "__main__":
+    unittest.main()
