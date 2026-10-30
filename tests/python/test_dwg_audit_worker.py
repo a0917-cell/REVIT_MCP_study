@@ -240,6 +240,89 @@ class EndToEndGrids(unittest.TestCase):
         self.assertEqual(out["kinds"]["grid"]["fail"], "0 items compared")
 
 
+class EndToEndLabels(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def audit(self, **kw):
+        code, out, err = run_worker(F.build(self.tmp, beam_layer=F.BEAM, labels=True, **kw))
+        self.assertIsNotNone(out, err)
+        return code, out
+
+    def test_column_labels(self):
+        code, out = self.audit()
+        col = out["kinds"]["column"]
+        self.assertEqual(col["status"], F.EXPECTED_LABELED["status"])
+        self.assertEqual(col["labelCheck"], {"checked": True, "textLayer": F.COL_TXT,
+                                             "labeled": F.EXPECTED_LABELED["labeled"],
+                                             "unlabeled": F.EXPECTED_LABELED["unlabeled"]})
+        rows = sorted((i["dwgLabel"], i["revitType"]) for i in out["issues"]
+                      if i["kind"] == "column" and i["status"] == "type_mismatch")
+        self.assertEqual(rows, [("C1", "C10_60x80"), ("c2", "C2_60x80")])
+
+    def test_beam_labels(self):
+        code, out = self.audit()
+        bm = out["kinds"]["beam"]
+        self.assertEqual(bm["status"], F.BEAM_EXPECTED_LABELED["status"])
+        self.assertEqual(bm["labelCheck"]["labeled"], F.BEAM_EXPECTED_LABELED["labeled"])
+        self.assertEqual(bm["labelCheck"]["unlabeled"], F.BEAM_EXPECTED_LABELED["unlabeled"])
+        rows = [(i["dwgLabel"], i["revitType"]) for i in out["issues"]
+                if i["kind"] == "beam" and i["status"] == "type_mismatch"]
+        self.assertEqual(rows, [("B1", "B10_40x70")])
+        off = [i for i in out["issues"] if i["kind"] == "beam" and i["status"] == "offset"]
+        self.assertEqual(off[0]["dwgLabel"], "G1-1")
+
+    def test_without_text_layers_labels_are_not_checked(self):
+        code, out, err = run_worker(F.build(self.tmp, beam_layer=F.BEAM))
+        self.assertEqual(out["kinds"]["column"]["status"], F.EXPECTED["status"])
+        self.assertFalse(out["kinds"]["column"]["labelCheck"]["checked"])
+        self.assertFalse(out["kinds"]["beam"]["labelCheck"]["checked"])
+
+
+class LabelRules(unittest.TestCase):
+    def test_code_extraction(self):
+        self.assertEqual(W.label_code("C3a(100×60)"), "C3a")
+        self.assertEqual(W.label_code(" G1-1 (40x70)"), "G1-1")
+        self.assertEqual(W.label_code("B1（全形）"), "B1")
+        self.assertIsNone(W.label_code("   "))
+
+    def test_d2_rule(self):
+        self.assertTrue(W.label_matches("B1", "B1_50 x 70"))
+        self.assertTrue(W.label_matches("B1", "B1"))
+        self.assertTrue(W.label_matches("B1", "B1梁"))       # CJK is not an ASCII letter or digit
+        self.assertTrue(W.label_matches("B1", "B1-50x70"))
+        self.assertFalse(W.label_matches("B1", "B10_50 x 70"))
+        self.assertFalse(W.label_matches("B1", "B1a_50x70"))
+        self.assertFalse(W.label_matches("b1", "B1_50x70"))
+        self.assertFalse(W.label_matches("B1", None))
+        self.assertFalse(W.label_matches("B1", "XB1_50x70"))
+
+    @staticmethod
+    def _assign(items, texts, max_d=2000.0):
+        dist = lambda it, pt: abs(it["x"] - pt[0])
+        info = W.assign_labels(items, texts, dist, max_d)
+        return [it["label"] for it in items], info
+
+    def test_text_goes_to_its_nearest_member_only(self):
+        items = [{"x": 0.0}, {"x": 1000.0}]
+        labels, info = self._assign(items, [(800.0, 0.0, "C2")])
+        self.assertEqual(labels, [None, "C2"])
+        self.assertEqual(info, {"labeled": 1, "unlabeled": 1})
+
+    def test_nearest_of_competing_texts_wins(self):
+        labels, _ = self._assign([{"x": 0.0}], [(100.0, 0.0, "C1"), (900.0, 0.0, "C9")])
+        self.assertEqual(labels, ["C1"])
+        labels, _ = self._assign([{"x": 0.0}], [(900.0, 0.0, "C9"), (100.0, 0.0, "C1")])
+        self.assertEqual(labels, ["C1"])
+
+    def test_text_beyond_reach_is_ignored(self):
+        labels, info = self._assign([{"x": 0.0}], [(2500.0, 0.0, "C1")])
+        self.assertEqual(labels, [None])
+
+
 class BlockWalk(unittest.TestCase):
     def test_block_inserts_counts_top_level_references_only(self):
         # one placed block holding two nested column blocks: 2 columns, 1 top-level insert

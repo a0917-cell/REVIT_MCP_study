@@ -57,6 +57,35 @@ def _expected():
 
 EXPECTED = _expected()
 
+# column labels: key -> (CAD text, Revit type name, status override when labels are audited)
+COL_TXT = "S-COL-TXT"
+COL_LABELS = {
+    "match":     ("C1", "C1_60x80", None),
+    "match_3mm": ("C1", "C10_60x80", "type_mismatch"),   # prefix trap: C1 must not accept C10
+    "rot30":     ("c2", "C2_60x80", "type_mismatch"),    # case matters
+    "size":      ("C3", "C3_60x90", None),               # geometry status wins over the label check
+}
+
+
+def _with_labels(expected, cases, labels, status_of):
+    e = dict(expected)
+    st = dict(e["status"])
+    for c in cases:
+        over = labels.get(c[0], (None, None, None))[2]
+        if over:
+            old = status_of(c)
+            st[old] -= 1
+            if not st[old]:
+                del st[old]
+            st[over] = st.get(over, 0) + 1
+    e["status"] = st
+    e["labeled"] = len(labels)
+    e["unlabeled"] = e["dwg"] - len(labels)
+    return e
+
+
+EXPECTED_LABELED = _with_labels(EXPECTED, CASES, COL_LABELS, lambda c: c[3])
+
 
 def _rect_pts(cx, cy, w, h, ang):
     a = math.radians(ang)
@@ -247,6 +276,16 @@ def _beam_expected():
 
 BEAM_EXPECTED = _beam_expected()
 
+BEAM_TXT = "S-BEAM-TXT"
+BEAM_LABELS = {
+    "match":    ("B1", "B1_40x70", None),
+    "reversed": ("B1", "B10_40x70", "type_mismatch"),
+    "pline":    ("b4(40x70)", "b4_40 x 70", None),        # code is the text before "("
+    "offset":   ("G1-1 (40x70)", "G1-1_40x70", None),     # "-" belongs to the code; geometry status wins
+}
+BEAM_EXPECTED_LABELED = _with_labels(BEAM_EXPECTED, [c for c in BEAM_CASES if c[1] is not None],
+                                     BEAM_LABELS, lambda c: c[3][0])
+
 # ---------------------------------------------------------------- grids
 GRID, GTXT = "S-GRID", "S-GRID-TXT"
 R = 400.0  # bubble radius
@@ -345,13 +384,15 @@ INSUNITS_MM_PER_UNIT = {4: 1.0, 5: 10.0, 6: 1000.0}
 BLOCK_INSERTS = sum(1 for c in CASES if c[1] is not None) + 2   # + duplicate + tiny
 
 
-def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid_layer=None):
+def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid_layer=None, labels=False):
     """Write fixture.dxf and input.json into out_dir; return the input.json path.
 
     insunits: DXF $INSUNITS code; the drawing is written in that unit, Revit data stays in mm.
     layer: column layer name passed to the worker (pass a wrong one to test the 0-item guard).
     beam_layer: beam layer passed to the worker; None leaves beams unaudited (they are always drawn).
     grid_layer: same for grids; the bubble text layer GTXT is passed along with it.
+    labels: pass the column / beam text layers so labels are checked against Revit type names
+            (the texts are always drawn).
     as_insert: draw every column as a block reference (see _draw_as_insert), plus a decoy
                column-sized block on a furniture layer that must not be read.
     """
@@ -377,6 +418,16 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid
     doc.layers.add(GRID)
     doc.layers.add(GTXT)
     _draw_grids(doc, msp, k)
+    for key, dwg, _, _, _ in CASES:                       # column label 700 mm above the centre
+        if key in COL_LABELS:
+            msp.add_text(COL_LABELS[key][0], height=250 / k, dxfattribs={"layer": COL_TXT}).set_placement(
+                (dwg[1] / k, (dwg[2] + 700) / k), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+    for key, dwg, _, _ in BEAM_CASES:                     # beam label 500 mm off the centreline middle
+        if key in BEAM_LABELS:
+            _, x1, y1, x2, y2 = dwg[:5]
+            msp.add_text(BEAM_LABELS[key][0], height=250 / k, dxfattribs={"layer": BEAM_TXT}).set_placement(
+                ((x1 + x2) / 2.0 / k, ((y1 + y2) / 2.0 + 500) / k),
+                align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
     dxf_path = os.path.join(out_dir, "fixture.dxf")
     doc.saveas(dxf_path)
 
@@ -386,18 +437,23 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid
             continue
         x, y, b, h, rot = rv
         columns.append({"id": 1000 + i, "x": x, "y": y, "b": b, "h": h, "rotationDeg": rot,
-                        "typeName": "%dx%d" % (b, h), "familyName": "RC Column", "key": key})
+                        "typeName": COL_LABELS[key][1] if key in COL_LABELS else "%dx%d" % (b, h),
+                        "familyName": "RC Column", "key": key})
     beams = []
     for i, (key, _, rv, _) in enumerate(BEAM_CASES):
         for j, (x1, y1, x2, y2, b) in enumerate(rv):
             beams.append({"id": 5000 + 10 * i + j, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "b": b, "h": 700,
-                          "typeName": "B_%dx700" % b, "usage": "Girder", "key": key})
+                          "typeName": BEAM_LABELS[key][1] if key in BEAM_LABELS else "B_%dx700" % b,
+                          "usage": "Girder", "key": key})
     grids = []
     for i, c in enumerate(GRID_CASES):
         if c[5] is not None:
             name, x1, y1, x2, y2 = c[5]
             grids.append({"id": 9000 + i, "name": name, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "key": c[0]})
     layers = {"column": layer}
+    if labels:
+        layers["columnText"] = COL_TXT
+        layers["beamText"] = BEAM_TXT
     if beam_layer:
         layers["beam"] = beam_layer
     if grid_layer:

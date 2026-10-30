@@ -505,6 +505,7 @@ def compare_beams(dwg, singles, revit):
             "x": round((seg["p"][0] + seg["q"][0]) / 2.0, 1), "y": round((seg["p"][1] + seg["q"][1]) / 2.0, 1),
             "devMm": round(d, 1) if d is not None else None,
             "dwgWidth": round(c["w"], 1) if c else None, "revitWidth": r["b"] if r else None,
+            "dwgLabel": c.get("label") if c else None,
             "revitType": r["r"].get("typeName") if r else None,
             "dwgLengthMm": round(_seg_len(c["p"], c["q"]), 1) if c else None,
             "revitLengthMm": round(_seg_len(r["p"], r["q"]), 1) if r else None,
@@ -524,7 +525,8 @@ def compare_beams(dwg, singles, revit):
         ud.add(i)
         ur.add(j)
         c, r = dwg[i], rv[j]
-        add("size_mismatch" if not width_ok(c["w"], r["b"]) else ("offset" if d > EXACT else "match"), c, r, d)
+        st = "size_mismatch" if not width_ok(c["w"], r["b"]) else label_status(c, r["r"])
+        add(st or ("offset" if d > EXACT else "match"), c, r, d)
 
     cand = []
     for i, c in enumerate(dwg):
@@ -559,7 +561,7 @@ def compare_beams(dwg, singles, revit):
         issues.append({"kind": "beam", "status": "single_line", "reason": "unpaired_line",
                        "dwgHandle": s["handle"], "revitId": None,
                        "x": round((s["p"][0] + s["q"][0]) / 2.0, 1), "y": round((s["p"][1] + s["q"][1]) / 2.0, 1),
-                       "devMm": None, "dwgWidth": None, "revitWidth": None, "revitType": None,
+                       "devMm": None, "dwgWidth": None, "revitWidth": None, "dwgLabel": None, "revitType": None,
                        "dwgLengthMm": round(_seg_len(s["p"], s["q"]), 1), "revitLengthMm": None})
 
     total = cov = same = 0.0
@@ -730,6 +732,71 @@ def compare_grids(dwg, revit):
     return status, {"dwg": len(dwg), "revit": len(rv), "paired": len(ud)}, issues
 
 
+# ---------------------------------------------------------------- labels (D2)
+COL_LABEL_DIST = 2000.0    # mm, label text to column centre
+BEAM_LABEL_DIST = 1500.0   # mm, label text to beam centreline
+_CODE_END = set(" \t(（[【")
+
+
+def label_code(text):
+    """Member code of a CAD label: the text up to the first space or opening bracket.
+
+    "C3a(100×60)" -> "C3a", "G1-1 (40x70)" -> "G1-1". None for blank text.
+    """
+    s = (text or "").strip()
+    for i, ch in enumerate(s):
+        if ch in _CODE_END:
+            s = s[:i]
+            break
+    return s or None
+
+
+def label_matches(code, type_name):
+    """D2: the type name starts with the code, case-sensitive, and the next character is not an
+    ASCII letter or digit (or there is none). B1 matches "B1_50 x 70" and "B1", not "B10_..."."""
+    tn = (type_name or "").strip()
+    if not code or not tn.startswith(code):
+        return False
+    rest = tn[len(code):]
+    return rest == "" or not (rest[0].isascii() and rest[0].isalnum())
+
+
+def assign_labels(items, texts, dist, max_d):
+    """Give each item the nearest text that chose it. Each text picks its single nearest item
+    (within max_d), so one label never names two members."""
+    got = {}
+    for x, y, t in texts:
+        best = None
+        for i, it in enumerate(items):
+            d = dist(it, (x, y))
+            if d <= max_d and (best is None or d < best[0]):
+                best = (d, i)
+        if best is not None and (best[1] not in got or best[0] < got[best[1]][0]):
+            got[best[1]] = (best[0], t)
+    for i, it in enumerate(items):
+        it["label"] = label_code(got[i][1]) if i in got else None
+    labeled = sum(1 for it in items if it["label"] is not None)
+    return {"labeled": labeled, "unlabeled": len(items) - labeled}
+
+
+def apply_labels(doc, items, text_layer, frame, dist, max_d):
+    if not text_layer:
+        for it in items:
+            it["label"] = None
+        return {"checked": False, "textLayer": None}
+    _, texts = collect_bubbles(doc, set([text_layer]), frame)
+    out = {"checked": True, "textLayer": text_layer}
+    out.update(assign_labels(items, texts, dist, max_d))
+    return out
+
+
+def label_status(c, r):
+    """type_mismatch when the DWG member carries a code the Revit type name does not start with."""
+    if c.get("label") and not label_matches(c["label"], r.get("typeName")):
+        return "type_mismatch"
+    return None
+
+
 def layer_census(doc, limit=30):
     n = {}
     for e in doc.modelspace():
@@ -766,6 +833,7 @@ def compare_columns(dwg, revit):
             "dwgShape": c["shape"] if c else None,
             "dwgSize": _fmt(c["l1"], c["l2"], c["angle"]) if c else None,
             "revitSize": _fmt(float(r["b"]), float(r["h"]), float(r.get("rotationDeg") or 0)) if r else None,
+            "dwgLabel": c.get("label") if c else None,
             "revitType": r.get("typeName") if r else None,
         })
 
@@ -778,7 +846,7 @@ def compare_columns(dwg, revit):
         if c["shape"] != "rect":
             add("present_unchecked", c, r, d)
             continue
-        st = column_shape_status(c, r)
+        st = column_shape_status(c, r) or label_status(c, r)
         add(st or ("offset" if d > EXACT else "match"), c, r, d)
     for i, c in enumerate(dwg):
         if i not in ud:
@@ -822,6 +890,9 @@ def audit(payload):
 
     if layers.get("column"):
         dwg, info = extract_columns(doc, layers["column"], frame)
+        info["labelCheck"] = apply_labels(doc, dwg, layers.get("columnText"), frame,
+                                          lambda c, pt: math.hypot(c["cx"] - pt[0], c["cy"] - pt[1]),
+                                          COL_LABEL_DIST)
         status, counts, iss = compare_columns(dwg, revit.get("columns") or [])
         failed |= finish("column", dict(audited=True, layer=layers["column"], counts=counts, status=status,
                                         fail=None), info)
@@ -830,6 +901,8 @@ def audit(payload):
         kinds["column"] = {"audited": False}
     if layers.get("beam"):
         dwg, singles, info = extract_beams(doc, layers["beam"], frame)
+        info["labelCheck"] = apply_labels(doc, dwg, layers.get("beamText"), frame,
+                                          lambda b, pt: _pt_seg(pt, b["p"], b["q"]), BEAM_LABEL_DIST)
         status, counts, iss, coverage = compare_beams(dwg, singles, revit.get("beams") or [])
         failed |= finish("beam", dict(audited=True, layer=layers["beam"], counts=counts, status=status,
                                       coverage=coverage, fail=None), info)
