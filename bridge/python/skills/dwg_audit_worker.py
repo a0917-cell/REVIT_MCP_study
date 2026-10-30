@@ -233,6 +233,9 @@ def walk(entities, stats, parent_layer=None, parent_handle=None, top=None, depth
         lyr = parent_layer if (parent_layer is not None and own == "0") else own
         h = e.dxf.handle if parent_handle is None else "%s/%d" % (parent_handle, i)
         if e.dxftype() == "INSERT":
+            for n, a in enumerate(getattr(e, "attribs", ())):   # attribute values live on the INSERT
+                own_a = a.dxf.get("layer", "0")
+                yield a, (lyr if own_a == "0" else own_a), "%s/a%d" % (h, n), top or h
             if depth >= MAX_BLOCK_DEPTH:
                 stats["tooDeepInserts"] += 1
                 continue
@@ -584,6 +587,149 @@ def compare_beams(dwg, singles, revit):
     return status, counts, issues, coverage
 
 
+# ---------------------------------------------------------------- grids
+GRID_MIN = 2000.0       # merged grid lines shorter than this are noise (leaders, ticks)
+GRID_ANG_TOL = 0.1      # deg, DWG vs Revit grid collinearity
+BUBBLE_DIST = 1500.0    # mm, bubble centre to grid line end
+BUBBLE_AXIS = 1.2       # bubble centre must lie within this many radii of the grid's axis
+TEXT_IN = 1.1           # bubble text anchor must lie within this many radii of the centre
+
+
+def _text_of(e, frame):
+    """(x, y, text) for TEXT / MTEXT / ATTRIB, or None."""
+    t = e.dxftype()
+    if t in ("TEXT", "ATTRIB"):
+        aligned = (e.dxf.get("halign", 0) or e.dxf.get("valign", 0)) and e.dxf.hasattr("align_point")
+        pt = e.dxf.align_point if aligned else e.dxf.insert
+        txt = e.plain_text()
+    elif t == "MTEXT":
+        pt, txt = e.dxf.insert, e.plain_text()
+    else:
+        return None
+    pt = e.ocs().to_wcs(pt) if t != "MTEXT" else pt
+    x, y = frame.pt(pt)
+    txt = (txt or "").strip()
+    return (x, y, txt) if txt else None
+
+
+def collect_bubbles(doc, layers, frame):
+    """Circles and texts on any of `layers` -> (circles [(x, y, r)], texts [(x, y, text)])."""
+    circles, texts = [], []
+    stats = {"tooDeepInserts": 0, "unreadableInserts": 0}
+    for e, lyr, h, top in walk(doc.modelspace(), stats):
+        if lyr not in layers:
+            continue
+        if e.dxftype() == "CIRCLE":
+            c = frame.pt(e.ocs().to_wcs(e.dxf.center))
+            circles.append((c[0], c[1], e.dxf.radius * frame.len_scale))
+        else:
+            t = _text_of(e, frame)
+            if t:
+                texts.append(t)
+    return circles, texts
+
+
+def _bubble_label(end, d, circles, texts):
+    """Label of the bubble on the axis beyond `end` (unit direction d along the grid), or None."""
+    best = None
+    for cx, cy, r in circles:
+        dist = math.hypot(cx - end[0], cy - end[1])
+        if dist > BUBBLE_DIST:
+            continue
+        if abs(-(cx - end[0]) * d[1] + (cy - end[1]) * d[0]) > BUBBLE_AXIS * r:
+            continue
+        if best is None or dist < best[0]:
+            best = (dist, cx, cy, r)
+    if best is None:
+        return None
+    _, cx, cy, r = best
+    inside = [(math.hypot(x - cx, y - cy), t) for x, y, t in texts if math.hypot(x - cx, y - cy) <= TEXT_IN * r]
+    return min(inside)[1] if inside else None
+
+
+def extract_grids(doc, layer, text_layer, frame):
+    segs, info = collect_segments(doc, layer, frame)
+    circles, texts = collect_bubbles(doc, set([layer, text_layer or layer]), frame)
+    grids, short = [], 0
+    for d, n, lines in _direction_clusters(segs):
+        lines.sort(key=lambda l: l[0])
+        groups = []
+        for l in lines:                       # one grid per offset, whatever the gaps between pieces
+            if groups and abs(l[0] - groups[-1][0][0]) <= JOIN_TOL:
+                groups[-1].append(l)
+            else:
+                groups.append([l])
+        for g in groups:
+            c = g[0][0]
+            t0, t1 = min(l[1] for l in g), max(l[2] for l in g)
+            if t1 - t0 < GRID_MIN:
+                short += len(g)
+                continue
+            p = (d[0] * t0 + n[0] * c, d[1] * t0 + n[1] * c)
+            q = (d[0] * t1 + n[0] * c, d[1] * t1 + n[1] * c)
+            labels = [x for x in (_bubble_label(p, (-d[0], -d[1]), circles, texts),
+                                  _bubble_label(q, d, circles, texts)) if x is not None]
+            grids.append({"p": p, "q": q, "handle": ";".join(h for l in g for h in l[3]),
+                          "label": labels[0] if labels else None,
+                          "labelConflict": len(set(labels)) > 1})
+    info.update({"shortSegments": short,
+                 "labels": [g["label"] for g in grids if g["label"] is not None],
+                 "unlabeled": sum(1 for g in grids if g["label"] is None),
+                 "labelConflicts": sum(1 for g in grids if g["labelConflict"])})
+    return grids, info
+
+
+def compare_grids(dwg, revit):
+    rv = [{"r": r, "p": (float(r["x1"]), float(r["y1"])), "q": (float(r["x2"]), float(r["y2"]))} for r in revit]
+    pairs = []
+    for i, c in enumerate(dwg):
+        L = _seg_len(c["p"], c["q"])
+        ux, uy = (c["q"][0] - c["p"][0]) / L, (c["q"][1] - c["p"][1]) / L
+        for j, r in enumerate(rv):
+            perp = max(abs(-(pt[0] - c["p"][0]) * uy + (pt[1] - c["p"][1]) * ux) for pt in (r["p"], r["q"]))
+            if perp <= TOL:
+                pairs.append((perp, i, j))
+    pairs.sort()
+    ud, ur, status, issues = set(), set(), {}, []
+
+    def add(st, c=None, r=None, d=None):
+        status[st] = status.get(st, 0) + 1
+        if st == "match":
+            return
+        seg = c if c is not None else r
+        issues.append({
+            "kind": "grid", "status": st, "reason": None,
+            "dwgHandle": c["handle"] if c else None, "revitId": r["r"]["id"] if r else None,
+            "x": round((seg["p"][0] + seg["q"][0]) / 2.0, 1), "y": round((seg["p"][1] + seg["q"][1]) / 2.0, 1),
+            "devMm": round(d, 1) if d is not None else None,
+            "dwgLabel": c["label"] if c else None, "revitName": r["r"].get("name") if r else None,
+        })
+
+    for d, i, j in pairs:
+        if i in ud or j in ur:
+            continue
+        ud.add(i)
+        ur.add(j)
+        c, r = dwg[i], rv[j]
+        name = (r["r"].get("name") or "").strip()
+        if c["label"] is None:
+            st = "name_unknown"
+        elif c["label"] != name:
+            st = "name_mismatch"
+        elif _angle_between(c["p"], c["q"], r["p"], r["q"]) > GRID_ANG_TOL:
+            st = "angle_mismatch"   # ends can stay within TOL on a long grid while the axis is turned
+        else:
+            st = "offset" if d > EXACT else "match"
+        add(st, c, r, d)
+    for i, c in enumerate(dwg):
+        if i not in ud:
+            add("missing", c=c)
+    for j, r in enumerate(rv):
+        if j not in ur:
+            add("extra", r=r)
+    return status, {"dwg": len(dwg), "revit": len(rv), "paired": len(ud)}, issues
+
+
 def layer_census(doc, limit=30):
     n = {}
     for e in doc.modelspace():
@@ -690,9 +836,14 @@ def audit(payload):
         issues += iss
     else:
         kinds["beam"] = {"audited": False}
-    kinds["grid"] = {"audited": False}
     if layers.get("grid"):
-        warnings.append("grid audit is not implemented yet; layer %r ignored" % layers["grid"])
+        dwg, info = extract_grids(doc, layers["grid"], layers.get("gridText"), frame)
+        status, counts, iss = compare_grids(dwg, revit.get("grids") or [])
+        failed |= finish("grid", dict(audited=True, layer=layers["grid"], textLayer=layers.get("gridText"),
+                                      counts=counts, status=status, fail=None), info)
+        issues += iss
+    else:
+        kinds["grid"] = {"audited": False}
 
     out = {"schema": SCHEMA, "success": True,
            "cad": {"path": payload["cadPath"], "insunits": ins, "unitScaleMm": scale},

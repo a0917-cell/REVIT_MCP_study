@@ -195,6 +195,51 @@ class EndToEndBeams(unittest.TestCase):
         self.assertEqual(out["kinds"]["beam"]["fail"], "0 items compared")
 
 
+class EndToEndGrids(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def audit(self, **kw):
+        code, out, err = run_worker(F.build(self.tmp, grid_layer=F.GRID, **kw))
+        self.assertIsNotNone(out, err)
+        return code, out
+
+    def check_grids(self, out):
+        g = out["kinds"]["grid"]
+        E = F.GRID_EXPECTED
+        self.assertTrue(g["audited"])
+        self.assertEqual(g["status"], E["status"])
+        self.assertEqual(g["counts"], {"dwg": E["dwg"], "revit": E["revit"], "paired": E["paired"]})
+        self.assertEqual(g["shortSegments"], E["short_segments"])
+
+    def test_seeded_grid_differences(self):
+        code, out = self.audit()
+        self.assertEqual(code, 0)
+        self.check_grids(out)
+
+    def test_grids_in_cm(self):
+        self.check_grids(self.audit(insunits=5)[1])
+
+    def test_skipped_number_is_reported_with_both_names(self):
+        code, out = self.audit()
+        rows = [i for i in out["issues"] if i["kind"] == "grid" and i["status"] == "name_mismatch"]
+        self.assertEqual([(r["dwgLabel"], r["revitName"]) for r in rows], [("4", "3")])
+
+    def test_labels_read_from_text_and_attrib_bubbles(self):
+        code, out = self.audit()
+        labels = out["kinds"]["grid"]["labels"]
+        self.assertEqual(sorted(labels), sorted(["1", "2", "4", "5", "A", "B", "C", "D"]))
+        self.assertEqual(out["kinds"]["grid"]["unlabeled"], 2)
+
+    def test_wrong_grid_layer_fails(self):
+        code, out, err = run_worker(F.build(self.tmp, grid_layer="NOPE"))
+        self.assertEqual(code, 3)
+        self.assertEqual(out["kinds"]["grid"]["fail"], "0 items compared")
+
+
 class BlockWalk(unittest.TestCase):
     def test_block_inserts_counts_top_level_references_only(self):
         # one placed block holding two nested column blocks: 2 columns, 1 top-level insert

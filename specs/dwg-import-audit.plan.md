@@ -27,7 +27,7 @@
 - [x] T1：`dwg_audit_worker.py` 骨架加柱的整條路徑：讀 DXF（LWPOLYLINE／LINE 組成的矩形、CIRCLE），套用輸入 JSON 的 transform，比對中心點、b×h、寬深對調，輸出缺漏（附理由）與多出；`make_audit_fixture.py` 產生合成 DXF、Revit 端 JSON 與 `EXPECTED` — done when：柱的部分符合 AC1，圖層名稱給錯時符合 AC3（depends: T0）⚠ **C#↔Python 的 JSON 契約在這裡定**，帶 `schema: 1` 欄位；兩端同一個 commit 改，回退就是 revert 該 commit
 - [x] T2：柱改用 INSERT 圖塊（`virtual_entities` 炸開，含巢狀圖塊）— done when：AC2（depends: T1）
 - [x] T3：梁：雙線配對出中心線、端點 ≤50mm 配對、平行加重疊 ≥50%、「DWG 單線未建」、中心線覆蓋率 — done when：梁的部分符合 AC1（depends: T1）
-- [ ] T4：軸線：共線配對、泡泡（CIRCLE 內的文字或 ATTRIB，D3）、名稱比對 — done when：軸號跳號 1,2,4 的 fixture 報出「名稱不符」（depends: T1）
+- [x] T4：軸線：共線配對、泡泡（CIRCLE 內的文字或 ATTRIB，D3）、名稱比對 — done when：軸號跳號 1,2,4 的 fixture 報出「名稱不符」（depends: T1）
 - [ ] T5：標籤→型別比對（D2），柱、梁共用一支函式；標籤取構件最近的文字 — done when：`B1`→`B1_50 x 70` 判一致，`B1`→`B10_…` 和 `b1`→`B1_…` 判不符（depends: T1, T3）
 - [ ] T6：單位與錯位守衛：`$INSUNITS` 換算；`=0` 時試 mm/cm/m，取配對數最多的比例並在摘要回報；柱的中位偏移 >500mm 時發警示，不輸出逐筆差異 — done when：AC4（depends: T1）⚠ ImportInstance transform 本身是否已含單位縮放還沒確認，要到 T12 實機驗
 - [ ] T7：寫 `issues.csv`（含 DXF handle、ElementId、空白 `verdict` 欄）；摘要每一類都附 N／M／K 分母 — done when：fixture 輸出的 CSV 列數等於 `EXPECTED` 的差異總數（depends: T2–T6）
@@ -71,6 +71,19 @@
 - M28 方向循環：補上兩側斜率 ±0.03° 的梁，兩條線的角度分別是 0.03° 和 179.97°。
 
 **已知限制，待 T14 用真圖驗證**：同一圖層上若畫了梁中心線，幾何上跟「兩根相貼梁的共用中線」完全一樣，梁會被切成兩根各半寬。要區分兩者必須讀線型，目前還沒做。台灣結構平面圖的梁常用虛線（隱藏線）表示，所以不能單純把非實線排除；要等看過真實圖面再決定規則。
+
+**T4（2026-10-30）**：
+- **軸線**：同一方向、同一偏移量的線段，不管中間斷開多少，都合併成一條軸線。合併後短於 2m 的計入 `shortSegments`。
+- **軸號泡泡**（D3）：在軸線兩端各找一個圓。條件是圓心距離線端 1.5m 內、落在軸線延長線上（偏離軸線不超過 1.2 倍半徑），有多個時取最近的那個。泡泡內的文字取 1.1 倍半徑內、離圓心最近的一筆；文字可以是 TEXT、MTEXT，或圖塊屬性（`walk()` 現在會一併帶出 INSERT 的 ATTRIB）。
+- **比對**：Revit 軸線兩端到 DWG 軸線的垂直距離都要 ≤50mm，一對一配對。判定順序：讀不到軸號（`name_unknown`）→ 名稱不符（`name_mismatch`）→ 角度不符（`angle_mismatch`）→ 位置偏差 / 一致。
+- 測試共 27 項。
+
+**mutation 探針：新增 11 個（M32–M41）。三輪後累計 39/39 全數抓到。**
+- 第一輪 M34 存活（就近取泡泡）：fixture 裡沒有軸上疊兩個圓的情況。補上 g1 外側另一個標 `Q` 的圓之後抓到。
+- 第二輪 M41 存活（軸線一對一）：沒有重複建立的 Revit 軸線。補上「工具跑兩次」的軸線之後抓到（Revit 不允許軸線重名，所以第二根取名 `10`）。
+- 寫測試資料時另外發現兩件事：
+  - 原本當雜訊用的短線剛好跟軸線 A 共線，被併進 A。這是「共線即合併」設計下的預期行為，所以把雜訊線移離軸線，並在註解寫明。
+  - 角度檢查原本只是配對前的篩選條件。但軸線很長時，即使轉了 0.15°，兩端偏移仍在 37mm 內，這種情況應該報出來，所以改成獨立的 `angle_mismatch` 狀態，由 gD 案例守住。
 
 ## 並行性
 

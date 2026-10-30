@@ -247,16 +247,111 @@ def _beam_expected():
 
 BEAM_EXPECTED = _beam_expected()
 
+# ---------------------------------------------------------------- grids
+GRID, GTXT = "S-GRID", "S-GRID-TXT"
+R = 400.0  # bubble radius
+
+# (key, dwg line ((x1, y1), (x2, y2)) or None, bubble label or None, bubble end "p"/"q"/"both",
+#  bubble style "text"/"attrib", revit grid (name, x1, y1, x2, y2) or None, expected status)
+GRID_CASES = [
+    ("g1",    ((0, -2000), (0, 20000)),         "1", "q",    "text",   ("1", 0, -2000, 0, 20000),          "match"),
+    # drawn in two collinear pieces with a gap: still one grid
+    ("g2",    ((6000, -2000), (6000, 20000)),   "2", "q",    "text",   ("2", 6000, -3000, 6000, 21000),    "match"),
+    # DWG skips 3; the import tool names by order, so Revit says "3"
+    ("g4",    ((12000, -2000), (12000, 20000)), "4", "q",    "text",   ("3", 12000, -2000, 12000, 20000),  "name_mismatch"),
+    ("g5",    ((18000, -2000), (18000, 20000)), "5", "q",    "text",   None,                               "missing"),
+    # no bubble on the axis; an off-axis circle with text sits within 1.5 m of its end
+    ("g6",    ((24000, -2000), (24000, 20000)), None, None,  None,     ("6", 24000, -2000, 24000, 20000),  "name_unknown"),
+    ("gA",    ((-2000, 0), (26000, 0)),         "A", "both", "text",   ("A", -2000, 0, 26000, 0),          "match"),
+    ("gB",    ((-2000, 8000), (26000, 8000)),   "B", "p",    "attrib", ("B", -2000, 8000, 26000, 8000),    "match"),
+    ("gC",    ((-2000, 16000), (26000, 16000)), "C", "p",    "text",   ("C", -2000, 16020, 26000, 16020),  "offset"),
+    ("gX",    None,                             None, None,  None,     ("X", 30000, -2000, 30000, 20000),  "extra"),
+    # import tool run twice: Revit refuses duplicate names, so the second copy of grid 1 is renamed
+    ("g1dup", None,                             None, None,  None,     ("10", 0, -2000, 0, 20000),         "extra"),
+    # bubble on the axis but empty; a loose text 900 mm from its centre must not be taken
+    ("g7",    ((-6000, -2000), (-6000, 20000)), "",  "q",    "empty",  ("0", -6000, -2000, -6000, 20000),  "name_unknown"),
+    # Revit grid turned 0.15 deg about its middle: ends stay within 37 mm, still not the same grid
+    ("gD",    ((-2000, 12000), (26000, 12000)), "D", "p",    "text",
+     ("D", -2000, 12000 + 14000 * math.tan(math.radians(0.15)), 26000, 12000 - 14000 * math.tan(math.radians(0.15))),
+     "angle_mismatch"),
+]
+
+
+def _grid_expected():
+    status = {}
+    for c in GRID_CASES:
+        status[c[6]] = status.get(c[6], 0) + 1
+    return {"status": status,
+            "dwg": sum(1 for c in GRID_CASES if c[1] is not None),
+            "revit": sum(1 for c in GRID_CASES if c[5] is not None),
+            "paired": sum(1 for c in GRID_CASES if c[1] is not None and c[5] is not None),
+            "short_segments": 1}
+
+
+GRID_EXPECTED = _grid_expected()
+
+
+def _bubble(doc, msp, centre, label, style, k, n):
+    cx, cy = centre
+    if style == "empty":
+        msp.add_circle((cx / k, cy / k), R / k, dxfattribs={"layer": GRID})
+    elif style == "text":
+        msp.add_circle((cx / k, cy / k), R / k, dxfattribs={"layer": GRID})
+        t = msp.add_text(label, height=300 / k, dxfattribs={"layer": GTXT})
+        t.set_placement((cx / k, cy / k), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+    else:
+        name = "GRIDBUBBLE_%d" % n
+        if name not in doc.blocks:
+            blk = doc.blocks.new(name)
+            blk.add_circle((0, 0), R / k, dxfattribs={"layer": "0"})
+            blk.add_attdef("GRIDNO", (0, 0), dxfattribs={"height": 300 / k, "layer": "0"})
+        ref = msp.add_blockref(name, (cx / k, cy / k), dxfattribs={"layer": GRID})
+        ref.add_attrib("GRIDNO", label, (cx / k, cy / k), dxfattribs={"height": 300 / k, "layer": GTXT})
+
+
+def _draw_grids(doc, msp, k):
+    for n, (key, line, label, end, style, _, _) in enumerate(GRID_CASES):
+        if line is None:
+            continue
+        (x1, y1), (x2, y2) = line
+        if key == "g2":
+            ym = (y1 + y2) / 2.0
+            msp.add_line((x1 / k, y1 / k), (x1 / k, (ym - 600) / k), dxfattribs={"layer": GRID})
+            msp.add_line((x1 / k, (ym + 600) / k), (x2 / k, y2 / k), dxfattribs={"layer": GRID})
+        else:
+            msp.add_line((x1 / k, y1 / k), (x2 / k, y2 / k), dxfattribs={"layer": GRID})
+        if style is None:
+            continue
+        L = math.hypot(x2 - x1, y2 - y1)
+        ux, uy = (x2 - x1) / L, (y2 - y1) / L
+        if end in ("q", "both"):
+            _bubble(doc, msp, (x2 + ux * R, y2 + uy * R), label, style, k, n)
+        if end in ("p", "both"):
+            _bubble(doc, msp, (x1 - ux * R, y1 - uy * R), label, style, k, n)
+    # distractors: an off-axis labelled circle near g6's top end, a loose text beside g7's empty bubble
+    msp.add_circle((25200 / k, 20400 / k), R / k, dxfattribs={"layer": GRID})
+    msp.add_text("Z", height=300 / k, dxfattribs={"layer": GTXT}).set_placement(
+        (25200 / k, 20400 / k), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+    msp.add_text("99", height=300 / k, dxfattribs={"layer": GTXT}).set_placement(
+        (-5100 / k, 20400 / k), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+    # a second labelled circle further out on g1's axis: the bubble nearest the line end wins
+    msp.add_circle((0, 21300 / k), R / k, dxfattribs={"layer": GRID})
+    msp.add_text("Q", height=300 / k, dxfattribs={"layer": GTXT}).set_placement(
+        (0, 21300 / k), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+    # short noise, kept off every grid's axis: a piece collinear with a grid merges into it by design
+    msp.add_line((40000 / k, -5000 / k), (40500 / k, -5000 / k), dxfattribs={"layer": GRID})
+
 INSUNITS_MM_PER_UNIT = {4: 1.0, 5: 10.0, 6: 1000.0}
 BLOCK_INSERTS = sum(1 for c in CASES if c[1] is not None) + 2   # + duplicate + tiny
 
 
-def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None):
+def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid_layer=None):
     """Write fixture.dxf and input.json into out_dir; return the input.json path.
 
     insunits: DXF $INSUNITS code; the drawing is written in that unit, Revit data stays in mm.
     layer: column layer name passed to the worker (pass a wrong one to test the 0-item guard).
     beam_layer: beam layer passed to the worker; None leaves beams unaudited (they are always drawn).
+    grid_layer: same for grids; the bubble text layer GTXT is passed along with it.
     as_insert: draw every column as a block reference (see _draw_as_insert), plus a decoy
                column-sized block on a furniture layer that must not be read.
     """
@@ -279,6 +374,9 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None):
     msp.add_line((30000 / k, 5000 / k), (32000 / k, 5000 / k), dxfattribs={"layer": COL})
     doc.layers.add(BEAM)
     _draw_beams(msp, k)
+    doc.layers.add(GRID)
+    doc.layers.add(GTXT)
+    _draw_grids(doc, msp, k)
     dxf_path = os.path.join(out_dir, "fixture.dxf")
     doc.saveas(dxf_path)
 
@@ -294,16 +392,24 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None):
         for j, (x1, y1, x2, y2, b) in enumerate(rv):
             beams.append({"id": 5000 + 10 * i + j, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "b": b, "h": 700,
                           "typeName": "B_%dx700" % b, "usage": "Girder", "key": key})
+    grids = []
+    for i, c in enumerate(GRID_CASES):
+        if c[5] is not None:
+            name, x1, y1, x2, y2 = c[5]
+            grids.append({"id": 9000 + i, "name": name, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "key": c[0]})
     layers = {"column": layer}
     if beam_layer:
         layers["beam"] = beam_layer
+    if grid_layer:
+        layers["grid"] = grid_layer
+        layers["gridText"] = GTXT
     payload = {
         "schema": 1,
         "cadPath": dxf_path,
         "unitScaleMm": None,
         "transform": {"originMm": [0, 0, 0], "basisX": [1, 0, 0], "basisY": [0, 1, 0], "basisZ": [0, 0, 1]},
         "layers": layers,
-        "revit": {"columns": columns, "beams": beams},
+        "revit": {"columns": columns, "beams": beams, "grids": grids},
     }
     in_path = os.path.join(out_dir, "input.json")
     with open(in_path, "w", encoding="utf-8") as f:
