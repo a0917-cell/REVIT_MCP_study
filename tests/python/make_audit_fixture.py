@@ -384,7 +384,8 @@ INSUNITS_MM_PER_UNIT = {4: 1.0, 5: 10.0, 6: 1000.0}
 BLOCK_INSERTS = sum(1 for c in CASES if c[1] is not None) + 2   # + duplicate + tiny
 
 
-def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid_layer=None, labels=False):
+def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid_layer=None, labels=False,
+          header=None, origin=(0, 0), unit_scale=None, only_revit=None):
     """Write fixture.dxf and input.json into out_dir; return the input.json path.
 
     insunits: DXF $INSUNITS code; the drawing is written in that unit, Revit data stays in mm.
@@ -395,10 +396,15 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid
             (the texts are always drawn).
     as_insert: draw every column as a block reference (see _draw_as_insert), plus a decoy
                column-sized block on a furniture layer that must not be read.
+    header: $INSUNITS code written to the header when it should differ from the unit the
+            drawing is really in (0 = unitless, or a code the worker has no factor for).
+    origin: transform origin (mm) handed to the worker; non-zero simulates a misplaced CAD link.
+    unit_scale: unitScaleMm override in the payload (None = let the worker decide).
+    only_revit: keep only these column case keys on the Revit side (simulates an unbuilt floor).
     """
     k = INSUNITS_MM_PER_UNIT[insunits]
     doc = ezdxf.new()
-    doc.header["$INSUNITS"] = insunits
+    doc.header["$INSUNITS"] = insunits if header is None else header
     doc.layers.add(COL)
     msp = doc.modelspace()
     shapes = [c[1] for c in CASES if c[1] is not None] + [CASES[DUPLICATE_OF][1], TINY]
@@ -433,7 +439,7 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid
 
     columns = []
     for i, (key, _, rv, _, _) in enumerate(CASES):
-        if rv is None:
+        if rv is None or (only_revit is not None and key not in only_revit):
             continue
         x, y, b, h, rot = rv
         columns.append({"id": 1000 + i, "x": x, "y": y, "b": b, "h": h, "rotationDeg": rot,
@@ -462,8 +468,9 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid
     payload = {
         "schema": 1,
         "cadPath": dxf_path,
-        "unitScaleMm": None,
-        "transform": {"originMm": [0, 0, 0], "basisX": [1, 0, 0], "basisY": [0, 1, 0], "basisZ": [0, 0, 1]},
+        "unitScaleMm": unit_scale,
+        "transform": {"originMm": [origin[0], origin[1], 0],
+                      "basisX": [1, 0, 0], "basisY": [0, 1, 0], "basisZ": [0, 0, 1]},
         "layers": layers,
         "revit": {"columns": columns, "beams": beams, "grids": grids},
     }

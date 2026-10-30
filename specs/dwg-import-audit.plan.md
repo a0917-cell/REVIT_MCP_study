@@ -29,7 +29,7 @@
 - [x] T3：梁：雙線配對出中心線、端點 ≤50mm 配對、平行加重疊 ≥50%、「DWG 單線未建」、中心線覆蓋率 — done when：梁的部分符合 AC1（depends: T1）
 - [x] T4：軸線：共線配對、泡泡（CIRCLE 內的文字或 ATTRIB，D3）、名稱比對 — done when：軸號跳號 1,2,4 的 fixture 報出「名稱不符」（depends: T1）
 - [x] T5：標籤→型別比對（D2），柱、梁共用一支函式；標籤取構件最近的文字 — done when：`B1`→`B1_50 x 70` 判一致，`B1`→`B10_…` 和 `b1`→`B1_…` 判不符（depends: T1, T3）
-- [ ] T6：單位與錯位守衛：`$INSUNITS` 換算；`=0` 時試 mm/cm/m，取配對數最多的比例並在摘要回報；柱的中位偏移 >500mm 時發警示，不輸出逐筆差異 — done when：AC4（depends: T1）⚠ ImportInstance transform 本身是否已含單位縮放還沒確認，要到 T12 實機驗
+- [x] T6：單位與錯位守衛：`$INSUNITS` 換算；`=0` 時試 mm/cm/m，取配對數最多的比例並在摘要回報；柱的中位偏移 >500mm 時發警示，不輸出逐筆差異 — done when：AC4（depends: T1）⚠ ImportInstance transform 本身是否已含單位縮放還沒確認，要到 T12 實機驗
 - [ ] T7：寫 `issues.csv`（含 DXF handle、ElementId、空白 `verdict` 欄）；摘要每一類都附 N／M／K 分母 — done when：fixture 輸出的 CSV 列數等於 `EXPECTED` 的差異總數（depends: T2–T6）
 - [ ] T8：mutation 探針：每個守衛（0 項、錯位、對調、單線、D2 邊界）各改壞一次，測試必須轉紅 — done when：探針全數被抓到，紀錄寫進 plan 末尾（depends: T7）
 - [ ] T9：`MCP/Core/DwgAuditExecutor.cs`：找連結 CAD 與其路徑、transform，依 D1 收集該樓層、落在 CAD 範圍內的結構柱、梁、軸線（含柱的旋轉與型別寬深），寫暫存 JSON；依 `REVITMCP_PYTHON` → `py -3` → `python` 的順序啟動 worker（stdout 以 UTF-8 讀取；worker 輸出已是 ASCII）；回傳結果；`CommandExecutor.cs` 加 case — done when：`dotnet build -c Release.R23` 0 errors（depends: T1 契約）
@@ -95,6 +95,20 @@
 **mutation 探針：新增 9 個（M42–M50），第一輪全數抓到。** 另外有兩個舊探針（M26、M30），因為程式改動導致定位字串失效，原本被 SKIP；更新定位後也都抓到。**累計 48/48。** 這也說明 SKIP 不能算成「抓到」：探針腳本會把找不到定位字串的情況印出來，每一輪都要先確認沒有 SKIP。
 
 **T8 剩下的事**：探針腳本目前放在 session scratchpad（`mutate_t1.py`），要搬進 repo（`tests/python/mutate_dwg_audit.py`），之後才能重跑。
+
+**T6（2026-10-30）**：
+- **單位比例**：依序取 `unitScaleMm` 覆寫（override）→ `$INSUNITS` 換算（insunits）→ 猜測（guessed）。`$INSUNITS=0` 或代碼不在換算表時，分別用 mm、cm、m 三種比例各跑一次完整比對，取配對總數最多的那個；同分時取 mm。三種比例的得分都輸出在 `unitScaleScores`，並發出警示。
+- **錯位偵測**：每個 DWG 點對最近的 Revit 點（10m 內）投一票位移向量，取中位數。同時滿足以下四個條件才判定為錯位：
+  1. 中位位移 >500mm；
+  2. 照這個位移平移後能配對 ≥3 點；
+  3. 這個配對數 ≥ 兩邊點數較少一邊的一半；
+  4. 這個配對數 > 照原位置配對數的兩倍。
+
+  投票優先用柱；柱少於 3 根時改用梁中點。判定為錯位時，`issues` 清空（不輸出逐筆差異），exit code 為 **4**（新增）。
+- **限制**：只偵測平移，不偵測旋轉。
+- 測試共 48 項。
+
+**mutation 探針：新增 12 個（M51–M62），累計 60/60。** 第一次全量跑時 M55、M56 存活：原本的測試只有一種「大半沒建」的情境，兩個守衛任何一個都擋得住，所以拿掉其中一個測試照樣通過。替兩個守衛各寫一個只有它擋得住的情境時，發現 M55 原本的條件「平移後配對數 > 原位置配對數」太弱：5 根柱只建了 2 根時，平移一跨能配對 3 根，3 > 2 就會誤判成錯位。已改成「> 兩倍」，並新增 M62 守住「兩倍」這個係數。探針腳本新增一個選擇性參數，可指定只重跑部分探針。
 
 ## 並行性
 

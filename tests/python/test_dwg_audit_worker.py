@@ -323,6 +323,104 @@ class LabelRules(unittest.TestCase):
         self.assertEqual(labels, [None])
 
 
+class UnitsAndAlignment(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def audit(self, **kw):
+        code, out, err = run_worker(F.build(self.tmp, beam_layer=F.BEAM, grid_layer=F.GRID, **kw))
+        self.assertIsNotNone(out, err)
+        return code, out
+
+    def test_insunits_is_used_when_known(self):
+        code, out = self.audit(insunits=5)
+        self.assertEqual((out["cad"]["unitScaleMm"], out["cad"]["unitScaleSource"]), (10.0, "insunits"))
+
+    def test_unitless_drawing_in_cm_is_guessed(self):
+        code, out = self.audit(insunits=5, header=0)
+        self.assertEqual(code, 0)
+        self.assertEqual((out["cad"]["unitScaleMm"], out["cad"]["unitScaleSource"]), (10.0, "guessed"))
+        self.assertEqual(out["kinds"]["column"]["status"], F.EXPECTED["status"])
+        self.assertEqual(out["kinds"]["grid"]["status"], F.GRID_EXPECTED["status"])
+        self.assertTrue(any("guessed" in w for w in out["warnings"]))
+
+    def test_unitless_drawing_in_mm_is_guessed(self):
+        code, out = self.audit(header=0)
+        self.assertEqual((out["cad"]["unitScaleMm"], out["cad"]["unitScaleSource"]), (1.0, "guessed"))
+        self.assertEqual(out["kinds"]["beam"]["status"], F.BEAM_EXPECTED["status"])
+
+    def test_unknown_insunits_code_is_guessed(self):
+        code, out = self.audit(header=21)        # US survey feet: no factor in the worker
+        self.assertEqual((out["cad"]["unitScaleMm"], out["cad"]["unitScaleSource"]), (1.0, "guessed"))
+
+    def test_override_wins(self):
+        code, out = self.audit(header=0, unit_scale=1.0)
+        self.assertEqual((out["cad"]["unitScaleMm"], out["cad"]["unitScaleSource"]), (1.0, "override"))
+        self.assertNotIn("unitScaleScores", out["cad"])
+
+    def test_aligned_drawing_passes_the_alignment_check(self):
+        code, out = self.audit()
+        self.assertEqual(code, 0)
+        self.assertTrue(out["alignment"]["checked"])
+        self.assertFalse(out["alignment"]["misaligned"])
+
+    def test_shifted_link_is_flagged_not_itemised(self):
+        code, out = self.audit(origin=(1000, 0))
+        self.assertEqual(code, 4)
+        a = out["alignment"]
+        self.assertTrue(a["misaligned"])
+        self.assertAlmostEqual(a["offsetMm"][0], -1000.0, delta=1.0)
+        self.assertAlmostEqual(a["offsetMm"][1], 0.0, delta=1.0)
+        self.assertEqual(out["issues"], [])
+        self.assertTrue(any("misaligned" in w for w in out["warnings"]))
+
+    def test_beams_vote_when_columns_cannot(self):
+        code, out = self.audit(layer="NO-COLUMNS", origin=(1000, 0))
+        self.assertTrue(out["alignment"]["misaligned"])
+        self.assertAlmostEqual(out["alignment"]["offsetMm"][0], -1000.0, delta=1.0)
+        self.assertEqual(code, 4)
+
+    def test_guess_with_nothing_to_pair_falls_back_to_mm(self):
+        code, out, err = run_worker(F.build(self.tmp, header=0, only_revit=set()))
+        self.assertEqual((out["cad"]["unitScaleMm"], out["cad"]["unitScaleSource"]), (1.0, "guessed"))
+        self.assertEqual(set(out["cad"]["unitScaleScores"].values()), {0})
+
+    def test_mostly_unbuilt_floor_is_not_mistaken_for_a_shift(self):
+        code, out = self.audit(only_revit={"match", "match_3mm", "offset_20mm"})
+        self.assertEqual(code, 0)
+        self.assertFalse(out["alignment"]["misaligned"])
+        self.assertGreater(len(out["issues"]), 0)
+
+
+class MisalignmentRules(unittest.TestCase):
+    def test_partly_built_floor_is_not_a_shift(self):
+        # 5 DWG columns on two lines, Revit built 3 on the second line; 2 pair as drawn.
+        # A one-bay (8 m) shift would pair 3: more than 2, but not more than twice 2.
+        dwg = [(0, 0), (0, 8000), (0, 16000), (8000, 0), (8000, 8000)]
+        rv = [(8000, 0), (8000, 8000), (8000, 16000)]
+        a = W.detect_misalignment(dwg, rv)
+        self.assertEqual((a["pairedAsIs"], a["pairedIfShifted"]), (2, 3))
+        self.assertFalse(a["misaligned"])
+
+    def test_weak_shift_evidence_is_not_a_shift(self):
+        # nothing pairs as drawn; the median vote (+1 m) pairs 3 of 11, under half
+        dwg = [(x, 0) for x in (0, 20000, 40000, 60000, 80000)] + [(x, 500000) for x in range(0, 60000, 10000)]
+        rv = [(1000, 0), (21000, 0), (41000, 0), (61000, 3000), (81000, -3000)] + \
+             [(x, -500000) for x in range(0, 60000, 10000)]
+        a = W.detect_misalignment(dwg, rv)
+        self.assertEqual((a["pairedAsIs"], a["pairedIfShifted"]), (0, 3))
+        self.assertEqual(a["offsetMm"], [1000.0, 0.0])
+        self.assertFalse(a["misaligned"])
+
+    def test_clean_shift_is_a_shift(self):
+        dwg = [(x, y) for x in (0, 8000, 16000) for y in (0, 8000)]
+        a = W.detect_misalignment(dwg, [(x + 1000, y) for x, y in dwg])
+        self.assertTrue(a["misaligned"])
+
+
 class BlockWalk(unittest.TestCase):
     def test_block_inserts_counts_top_level_references_only(self):
         # one placed block holding two nested column blocks: 2 columns, 1 top-level insert

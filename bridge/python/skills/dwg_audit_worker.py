@@ -4,6 +4,7 @@ Usage:  py -3 dwg_audit_worker.py <input.json>
 Input : JSON written by DwgAuditExecutor.cs (contract below, "schema": 1)
 Output: one JSON object on stdout, ASCII-escaped (the Revit side reads the pipe with a
         non-UTF-8 default); exit 0 = audited, 3 = an audited kind compared 0 items,
+        4 = the CAD link looks misaligned (per-item issues withheld),
         1 = error (unreadable input, missing CAD file, ezdxf missing).
 
 This extractor is deliberately independent of DwgColumnExecutor / DwgBeamExecutor /
@@ -858,23 +859,102 @@ def compare_columns(dwg, revit):
     return status, counts, issues
 
 
+# ---------------------------------------------------------------- units and alignment
+GUESS_SCALES = (1.0, 10.0, 1000.0)    # mm, cm, m per drawing unit
+MISALIGN = 500.0                      # mm, a consistent offset beyond this means the CAD link is misplaced
+ALIGN_SEARCH = 10000.0                # mm, nearest-neighbour reach when estimating the offset
+
+
+def _median(v):
+    s = sorted(v)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+def _paired_within(dwg_pts, rv_pts, dx=0.0, dy=0.0):
+    return sum(1 for x, y in dwg_pts
+               if any(math.hypot(rx - x - dx, ry - y - dy) <= TOL for rx, ry in rv_pts))
+
+
+def detect_misalignment(dwg_pts, rv_pts):
+    """Spot a CAD link that sits at a consistent offset from the model.
+
+    Every DWG point votes with the vector to its nearest Revit point; the median vote is the
+    estimated offset. It counts as a misplaced link only when the offset exceeds MISALIGN and
+    shifting by it pairs at least 3 points, at least half of the smaller side, and more than
+    twice as many as pair as drawn. The last two conditions keep a partly built floor (whose
+    nearest neighbours are the next column over) from reading as a shift: with 2 of 5 columns
+    built, a one-bay shift pairs 3, which beats 2 but not 4.
+    """
+    if len(dwg_pts) < 3 or len(rv_pts) < 3:
+        return {"checked": False, "misaligned": False}
+    votes = []
+    for x, y in dwg_pts:
+        best = None
+        for rx, ry in rv_pts:
+            d = math.hypot(rx - x, ry - y)
+            if d <= ALIGN_SEARCH and (best is None or d < best[0]):
+                best = (d, rx - x, ry - y)
+        if best:
+            votes.append(best[1:])
+    as_is = _paired_within(dwg_pts, rv_pts)
+    if len(votes) < 3:
+        return {"checked": True, "misaligned": False, "pairedAsIs": as_is}
+    dx, dy = _median([v[0] for v in votes]), _median([v[1] for v in votes])
+    shifted = _paired_within(dwg_pts, rv_pts, dx, dy)
+    mis = (math.hypot(dx, dy) > MISALIGN and shifted >= max(3, 0.5 * min(len(dwg_pts), len(rv_pts)))
+           and shifted > 2 * as_is)
+    return {"checked": True, "misaligned": mis, "offsetMm": [round(dx, 1), round(dy, 1)],
+            "pairedAsIs": as_is, "pairedIfShifted": shifted}
+
+
 # ---------------------------------------------------------------- driver
 def audit(payload):
     if payload.get("schema") != SCHEMA:
         raise AuditError("unsupported input schema %r (worker speaks %d)" % (payload.get("schema"), SCHEMA))
     doc = read_cad(payload["cadPath"])
-    warnings = []
     ins = doc.header.get("$INSUNITS", 0)
-    scale = payload.get("unitScaleMm")
-    if scale is None:
-        scale = INSUNITS_MM.get(ins)
-        if scale is None:
-            scale = 1.0
-            warnings.append("$INSUNITS=%s has no known mm factor; assumed 1 unit = 1 mm" % ins)
-    frame = Frame(scale, payload.get("transform") or {})
+    transform = payload.get("transform") or {}
     layers = payload.get("layers") or {}
     revit = payload.get("revit") or {}
-    kinds, issues, failed = {}, [], False
+    cad = {"path": payload["cadPath"], "insunits": ins}
+
+    if payload.get("unitScaleMm") is not None:
+        scale, cad["unitScaleSource"] = float(payload["unitScaleMm"]), "override"
+        run = run_kinds(doc, Frame(scale, transform), layers, revit)
+    elif INSUNITS_MM.get(ins) is not None:
+        scale, cad["unitScaleSource"] = INSUNITS_MM[ins], "insunits"
+        run = run_kinds(doc, Frame(scale, transform), layers, revit)
+    else:
+        # unitless or unknown code: the scale that pairs the most members with the model wins
+        tries = [(s, run_kinds(doc, Frame(s, transform), layers, revit)) for s in GUESS_SCALES]
+        best = max(tries, key=lambda t: (t[1]["paired"], -GUESS_SCALES.index(t[0])))
+        scale, run = best
+        cad["unitScaleSource"] = "guessed"
+        cad["unitScaleScores"] = dict(("%g" % s, r["paired"]) for s, r in tries)
+        run["warnings"].insert(0, "$INSUNITS=%s gives no unit; guessed 1 unit = %g mm from %d paired member(s)"
+                               % (ins, scale, run["paired"]))
+    cad["unitScaleMm"] = scale
+
+    warnings, issues = run["warnings"], run["issues"]
+    alignment = detect_misalignment(*run["alignPoints"])
+    code = 3 if run["failed"] else 0
+    if alignment.get("misaligned"):
+        warnings.append("CAD link looks misaligned by %s mm (%d member(s) would pair if shifted, %d pair as drawn);"
+                        " fix the link position before reading per-item results"
+                        % (alignment["offsetMm"], alignment["pairedIfShifted"], alignment["pairedAsIs"]))
+        issues = []
+        code = 4
+    out = {"schema": SCHEMA, "success": True, "cad": cad, "alignment": alignment,
+           "warnings": warnings, "kinds": run["kinds"], "issues": issues}
+    return out, code
+
+
+def run_kinds(doc, frame, layers, revit):
+    """Extract and compare every requested kind under one frame."""
+    kinds, issues, warnings, failed = {}, [], [], False
+    paired = 0
+    align = ([], [])
 
     def finish(name, k, info):
         k.update(info)
@@ -897,6 +977,9 @@ def audit(payload):
         failed |= finish("column", dict(audited=True, layer=layers["column"], counts=counts, status=status,
                                         fail=None), info)
         issues += iss
+        paired += counts["paired"]
+        align = ([(c["cx"], c["cy"]) for c in dwg],
+                 [(float(r["x"]), float(r["y"])) for r in revit.get("columns") or []])
     else:
         kinds["column"] = {"audited": False}
     if layers.get("beam"):
@@ -907,6 +990,12 @@ def audit(payload):
         failed |= finish("beam", dict(audited=True, layer=layers["beam"], counts=counts, status=status,
                                       coverage=coverage, fail=None), info)
         issues += iss
+        paired += counts["paired"]
+        if len(align[0]) < 3:   # no usable columns: beam midpoints vote instead
+            mid = lambda p, q: ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
+            align = ([mid(b["p"], b["q"]) for b in dwg],
+                     [mid((float(r["x1"]), float(r["y1"])), (float(r["x2"]), float(r["y2"])))
+                      for r in revit.get("beams") or []])
     else:
         kinds["beam"] = {"audited": False}
     if layers.get("grid"):
@@ -915,13 +1004,11 @@ def audit(payload):
         failed |= finish("grid", dict(audited=True, layer=layers["grid"], textLayer=layers.get("gridText"),
                                       counts=counts, status=status, fail=None), info)
         issues += iss
+        paired += counts["paired"]
     else:
         kinds["grid"] = {"audited": False}
-
-    out = {"schema": SCHEMA, "success": True,
-           "cad": {"path": payload["cadPath"], "insunits": ins, "unitScaleMm": scale},
-           "warnings": warnings, "kinds": kinds, "issues": issues}
-    return out, (3 if failed else 0)
+    return {"kinds": kinds, "issues": issues, "warnings": warnings, "failed": failed,
+            "paired": paired, "alignPoints": align}
 
 
 def _emit(obj):
