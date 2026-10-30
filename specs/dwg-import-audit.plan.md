@@ -26,7 +26,7 @@
 - [x] T0：把 ezdxf 裝進 Python 3.12（`py -3.12 -m pip install ezdxf` → 1.4.3）。原本計畫的「系統 python 3.11」是誤判：PATH 上的 `python` 其實是 hermes-agent 的 venv（3.11，沒有 pip），Revit 用 `FileName="python"` 啟動時也會撞到它，這又是模式 C 失效的另一個原因。所以 T9 的直譯器解析順序改為 `REVITMCP_PYTHON` → `py -3` → `python`（2026-10-30 使用者定案）
 - [x] T1：`dwg_audit_worker.py` 骨架加柱的整條路徑：讀 DXF（LWPOLYLINE／LINE 組成的矩形、CIRCLE），套用輸入 JSON 的 transform，比對中心點、b×h、寬深對調，輸出缺漏（附理由）與多出；`make_audit_fixture.py` 產生合成 DXF、Revit 端 JSON 與 `EXPECTED` — done when：柱的部分符合 AC1，圖層名稱給錯時符合 AC3（depends: T0）⚠ **C#↔Python 的 JSON 契約在這裡定**，帶 `schema: 1` 欄位；兩端同一個 commit 改，回退就是 revert 該 commit
 - [x] T2：柱改用 INSERT 圖塊（`virtual_entities` 炸開，含巢狀圖塊）— done when：AC2（depends: T1）
-- [ ] T3：梁：雙線配對出中心線、端點 ≤50mm 配對、平行加重疊 ≥50%、「DWG 單線未建」、中心線覆蓋率 — done when：梁的部分符合 AC1（depends: T1）
+- [x] T3：梁：雙線配對出中心線、端點 ≤50mm 配對、平行加重疊 ≥50%、「DWG 單線未建」、中心線覆蓋率 — done when：梁的部分符合 AC1（depends: T1）
 - [ ] T4：軸線：共線配對、泡泡（CIRCLE 內的文字或 ATTRIB，D3）、名稱比對 — done when：軸號跳號 1,2,4 的 fixture 報出「名稱不符」（depends: T1）
 - [ ] T5：標籤→型別比對（D2），柱、梁共用一支函式；標籤取構件最近的文字 — done when：`B1`→`B1_50 x 70` 判一致，`B1`→`B10_…` 和 `b1`→`B1_…` 判不符（depends: T1, T3）
 - [ ] T6：單位與錯位守衛：`$INSUNITS` 換算；`=0` 時試 mm/cm/m，取配對數最多的比例並在摘要回報；柱的中位偏移 >500mm 時發警示，不輸出逐筆差異 — done when：AC4（depends: T1）⚠ ImportInstance transform 本身是否已含單位縮放還沒確認，要到 T12 實機驗
@@ -50,6 +50,27 @@
 **T2（2026-10-30）**：新增 `walk()`，遞迴炸開 INSERT，最多 8 層。圖層規則照 CAD 慣例：圖塊內容在 `0` 層時繼承 INSERT 的圖層，在其他圖層時保留自己的圖層。圖塊內容的 handle 記為 `<insert>/<index>`。摘要新增四個計數：`blockInserts`（頂層 INSERT 數）、`otherEntities`、`tooDeepInserts`、`unreadableInserts`；後兩者不為 0 時會發出警示，不靜默略過。fixture 加了 `as_insert` 模式，三種圖層情境都有涵蓋：內容在 `0` 層而 INSERT 在柱圖層、內容在柱圖層而 INSERT 在 `0` 層、巢狀圖塊；另外放一個 `A-FURN` 圖層的同尺寸誘餌圖塊。測試共 17 項。
 
 **mutation 探針：新增 6 個（M14–M19），第一輪就全數抓到；累計 18/18。** 誘餌圖塊沒有專屬的探針，因為想不出一個不做作的突變能只打中它，所以它目前只算防禦性 fixture，不算驗證過的覆蓋。
+
+**T3（2026-10-30）**：梁的抽取分四步：
+1. 依方向分群，容差 0.5°，在 0°/180° 之間循環處理。
+2. 合併共線的斷段，間隙 ≤1mm 才合併。
+3. 兩線配成一對的條件：間距 100–2500mm、重疊長度 ≥ max(300mm, 梁寬)，且兩線之間沒有其他線。
+4. 每條線只往最近的一側配對（距離相同時兩側都算），而且兩條線必須互相面對才成立。
+
+比對規則：
+- 第一輪：兩端點都在 50mm 內，再檢查寬度。
+- 第二輪：平行（≤1°）、垂直距離 ≤50、重疊 ≥50% → `break_diff`。
+- 中心線覆蓋率：每 100mm 取樣，只算平行的 Revit 梁。
+- 單線長度 ≥1m 列為 `single_line` 問題；更短的計入 `shortSegments`。
+
+測試 22 項。
+
+**mutation 探針：新增 12 個（M20–M31）。第一輪存活 3 個，fixture 補強後第二輪全數抓到；累計 29/29**（M1 併進 M29，M12 拆成柱、梁兩個）：
+- M22 鄰接檢查：原本沒有任何 fixture 有三條平行線。補上兩根相貼共用中線的梁之後，又發現互面規則在「距離相同」時會把共用中線排除掉，所以 `<` 改成 `<=`，這由 M31 守著。
+- M27 覆蓋率平行檢查：補上一根偏 3° 的多出梁，壓在缺漏梁的起點上，前 1m 都落在 50mm 內。
+- M28 方向循環：補上兩側斜率 ±0.03° 的梁，兩條線的角度分別是 0.03° 和 179.97°。
+
+**已知限制，待 T14 用真圖驗證**：同一圖層上若畫了梁中心線，幾何上跟「兩根相貼梁的共用中線」完全一樣，梁會被切成兩根各半寬。要區分兩者必須讀線型，目前還沒做。台灣結構平面圖的梁常用虛線（隱藏線）表示，所以不能單純把非實線排除；要等看過真實圖面再決定規則。
 
 ## 並行性
 

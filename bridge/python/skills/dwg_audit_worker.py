@@ -310,6 +310,280 @@ def extract_columns(doc, layer, frame):
     return kept, info
 
 
+# ---------------------------------------------------------------- beams
+BEAM_MIN_W, BEAM_MAX_W = 100.0, 2500.0
+MIN_OVERLAP = 300.0     # a side pair must overlap at least this much, and at least its own width
+SINGLE_MIN = 1000.0     # unpaired lines at least this long are reported as single-line beams
+DIR_TOL = 0.5           # deg, lines closer than this in direction are treated as parallel
+PAR_TOL = 1.0           # deg, DWG vs Revit beam parallelism
+JOIN_TOL = 1.0          # mm, collinear pieces closer than this are merged
+SAMPLE = 100.0          # mm, centreline coverage sampling step
+
+
+def collect_segments(doc, layer, frame):
+    segs, other = [], 0
+    stats = {"tooDeepInserts": 0, "unreadableInserts": 0}
+    tops = set()
+    for e, lyr, h, top in walk(doc.modelspace(), stats):
+        if lyr != layer:
+            continue
+        if top is not None:
+            tops.add(top)
+        t = e.dxftype()
+        if t == "LINE":
+            segs.append((frame.pt(e.dxf.start), frame.pt(e.dxf.end), h))
+            continue
+        if t == "LWPOLYLINE":
+            pts, closed = [frame.pt(v) for v in e.vertices_in_wcs()], e.closed
+        elif t == "POLYLINE" and not (e.is_3d_polyline or e.is_poly_face_mesh or e.is_polygon_mesh):
+            pts, closed = [frame.pt(v) for v in e.points_in_wcs()], e.is_closed
+        else:
+            other += 1
+            continue
+        n = len(pts)
+        for i in range(n if closed else n - 1):
+            segs.append((pts[i], pts[(i + 1) % n], h))
+    segs = [s for s in segs if math.hypot(s[1][0] - s[0][0], s[1][1] - s[0][1]) > 1e-6]
+    info = {"otherEntities": other, "blockInserts": len(tops)}
+    info.update(stats)
+    return segs, info
+
+
+def _direction_clusters(segs):
+    """Group segments whose directions differ by <= DIR_TOL (mod 180), wrapping 180 -> 0."""
+    items = sorted((math.degrees(math.atan2(q[1] - p[1], q[0] - p[0])) % 180.0, p, q, h) for p, q, h in segs)
+    groups = []
+    for it in items:
+        if groups and it[0] - groups[-1][-1][0] <= DIR_TOL:
+            groups[-1].append(it)
+        else:
+            groups.append([it])
+    if len(groups) > 1 and groups[0][0][0] + 180.0 - groups[-1][-1][0] <= DIR_TOL:
+        groups[0] = [(a - 180.0, p, q, h) for a, p, q, h in groups.pop()] + groups[0]
+    out = []
+    for g in groups:
+        ang = math.radians(sum(it[0] for it in g) / len(g))
+        d, n = (math.cos(ang), math.sin(ang)), (-math.sin(ang), math.cos(ang))
+        lines = []
+        for _, p, q, h in g:
+            c = (n[0] * (p[0] + q[0]) + n[1] * (p[1] + q[1])) / 2.0
+            t0, t1 = sorted((d[0] * p[0] + d[1] * p[1], d[0] * q[0] + d[1] * q[1]))
+            lines.append([c, t0, t1, [h]])
+        out.append((d, n, lines))
+    return out
+
+
+def _merge_collinear(lines):
+    lines = sorted(lines, key=lambda l: (l[0], l[1]))
+    groups = []
+    for l in lines:
+        if groups and abs(l[0] - groups[-1][0][0]) <= JOIN_TOL:
+            groups[-1].append(l)
+        else:
+            groups.append([l])
+    out = []
+    for g in groups:
+        g.sort(key=lambda l: l[1])
+        cur = [g[0][0], g[0][1], g[0][2], list(g[0][3])]
+        for l in g[1:]:
+            if l[1] <= cur[2] + JOIN_TOL:
+                cur[2] = max(cur[2], l[2])
+                cur[3] += l[3]
+            else:
+                out.append(cur)
+                cur = [l[0], l[1], l[2], list(l[3])]
+        out.append(cur)
+    return sorted(out, key=lambda l: l[0])
+
+
+def pair_beam_lines(lines):
+    """Pair parallel lines of one direction into beams.
+
+    A pair (i below j) is a candidate when the gap is a plausible beam width, the lines overlap by
+    at least max(MIN_OVERLAP, width) (rejects the two end caps of a short beam), and no other line
+    lies between them over that overlap. Each line then takes the side where its nearest partner
+    is (both sides on a tie, so the shared middle line of two touching beams serves both); a pair
+    is kept only when both lines face each other. That stops the facing lines of two neighbouring
+    beams from pairing into a phantom beam the width of the gap.
+    Known limit: a centreline drawn on the beam layer is geometrically the same as the shared
+    middle line of two touching beams, so it splits the beam in two. Telling them apart needs the
+    linetype, which is not read yet.
+    Returns (pairs [(i, j, width, ov0, ov1)], used line indices).
+    """
+    cand = []
+    for i in range(len(lines)):
+        ci, a0, a1 = lines[i][0], lines[i][1], lines[i][2]
+        for j in range(i + 1, len(lines)):
+            sep = lines[j][0] - ci
+            if sep > BEAM_MAX_W:
+                break
+            if sep < BEAM_MIN_W:
+                continue
+            ov0, ov1 = max(a0, lines[j][1]), min(a1, lines[j][2])
+            if ov1 - ov0 < max(MIN_OVERLAP, sep):
+                continue
+            blocked = any(ci + JOIN_TOL < lines[k][0] < lines[j][0] - JOIN_TOL
+                          and min(lines[k][2], ov1) - max(lines[k][1], ov0) > JOIN_TOL
+                          for k in range(i + 1, j))
+            if not blocked:
+                cand.append((i, j, sep, ov0, ov1))
+    inf = float("inf")
+    up, down = [inf] * len(lines), [inf] * len(lines)
+    for i, j, sep, _, _ in cand:
+        up[i] = min(up[i], sep)
+        down[j] = min(down[j], sep)
+    pairs = [c for c in cand if up[c[0]] <= down[c[0]] and down[c[1]] <= up[c[1]]]
+    used = set(i for c in pairs for i in c[:2])
+    return pairs, used
+
+
+def extract_beams(doc, layer, frame):
+    segs, info = collect_segments(doc, layer, frame)
+    beams, singles, short = [], [], 0
+    for d, n, lines in _direction_clusters(segs):
+        lines = _merge_collinear(lines)
+
+        def xy(t, c):
+            return (d[0] * t + n[0] * c, d[1] * t + n[1] * c)
+        pairs, used = pair_beam_lines(lines)
+        for i, j, w, ov0, ov1 in pairs:
+            c = (lines[i][0] + lines[j][0]) / 2.0
+            beams.append({"p": xy(ov0, c), "q": xy(ov1, c), "w": w,
+                          "handle": ";".join(lines[i][3] + lines[j][3])})
+        for k, l in enumerate(lines):
+            if k in used:
+                continue
+            if l[2] - l[1] >= SINGLE_MIN:
+                singles.append({"p": xy(l[1], l[0]), "q": xy(l[2], l[0]), "handle": ";".join(l[3])})
+            else:
+                short += 1
+    info.update({"singleLines": len(singles), "shortSegments": short})
+    return beams, singles, info
+
+
+def _seg_len(p, q):
+    return math.hypot(q[0] - p[0], q[1] - p[1])
+
+
+def _end_dev(p, q, a, b):
+    """Direction-agnostic endpoint deviation between segments pq and ab."""
+    return min(max(_seg_len(p, a), _seg_len(q, b)), max(_seg_len(p, b), _seg_len(q, a)))
+
+
+def _pt_seg(pt, a, b):
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    ll = vx * vx + vy * vy
+    s = 0.0 if ll == 0 else max(0.0, min(1.0, ((pt[0] - a[0]) * vx + (pt[1] - a[1]) * vy) / ll))
+    return math.hypot(pt[0] - a[0] - s * vx, pt[1] - a[1] - s * vy)
+
+
+def _angle_between(p, q, a, b):
+    a1 = math.degrees(math.atan2(q[1] - p[1], q[0] - p[0]))
+    a2 = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+    return _ang_diff(a1 - a2, 180.0)
+
+
+def compare_beams(dwg, singles, revit):
+    rv = [{"r": r, "p": (float(r["x1"]), float(r["y1"])), "q": (float(r["x2"]), float(r["y2"])),
+           "b": (float(r["b"]) if r.get("b") is not None else None)} for r in revit]
+    status, issues = {}, []
+
+    def width_ok(w, b):
+        return b is None or _close(w, b)
+
+    def add(st, c=None, r=None, d=None):
+        status[st] = status.get(st, 0) + 1
+        if st == "match":
+            return
+        seg = c if c is not None else r
+        issues.append({
+            "kind": "beam", "status": st, "reason": None,
+            "dwgHandle": c["handle"] if c else None, "revitId": r["r"]["id"] if r else None,
+            "x": round((seg["p"][0] + seg["q"][0]) / 2.0, 1), "y": round((seg["p"][1] + seg["q"][1]) / 2.0, 1),
+            "devMm": round(d, 1) if d is not None else None,
+            "dwgWidth": round(c["w"], 1) if c else None, "revitWidth": r["b"] if r else None,
+            "revitType": r["r"].get("typeName") if r else None,
+            "dwgLengthMm": round(_seg_len(c["p"], c["q"]), 1) if c else None,
+            "revitLengthMm": round(_seg_len(r["p"], r["q"]), 1) if r else None,
+        })
+
+    pairs = []
+    for i, c in enumerate(dwg):
+        for j, r in enumerate(rv):
+            d = _end_dev(c["p"], c["q"], r["p"], r["q"])
+            if d <= TOL:
+                pairs.append((d, i, j))
+    pairs.sort()
+    ud, ur = set(), set()
+    for d, i, j in pairs:
+        if i in ud or j in ur:
+            continue
+        ud.add(i)
+        ur.add(j)
+        c, r = dwg[i], rv[j]
+        add("size_mismatch" if not width_ok(c["w"], r["b"]) else ("offset" if d > EXACT else "match"), c, r, d)
+
+    cand = []
+    for i, c in enumerate(dwg):
+        if i in ud:
+            continue
+        Lc = _seg_len(c["p"], c["q"])
+        for j, r in enumerate(rv):
+            if j in ur or _angle_between(c["p"], c["q"], r["p"], r["q"]) > PAR_TOL:
+                continue
+            ux, uy = (c["q"][0] - c["p"][0]) / Lc, (c["q"][1] - c["p"][1]) / Lc
+            perp = max(abs(-(pt[0] - c["p"][0]) * uy + (pt[1] - c["p"][1]) * ux) for pt in (r["p"], r["q"]))
+            if perp > TOL:
+                continue
+            s0, s1 = sorted(((pt[0] - c["p"][0]) * ux + (pt[1] - c["p"][1]) * uy) for pt in (r["p"], r["q"]))
+            ratio = max(0.0, min(Lc, s1) - max(0.0, s0)) / max(Lc, _seg_len(r["p"], r["q"]))
+            if ratio >= 0.5:
+                cand.append((-ratio, i, j))
+    cand.sort()
+    for _, i, j in cand:
+        if i in ud or j in ur:
+            continue
+        ud.add(i)
+        ur.add(j)
+        add("break_diff", dwg[i], rv[j], _end_dev(dwg[i]["p"], dwg[i]["q"], rv[j]["p"], rv[j]["q"]))
+    for i, c in enumerate(dwg):
+        if i not in ud:
+            add("missing", c=c)
+    for j, r in enumerate(rv):
+        if j not in ur:
+            add("extra", r=r)
+    for s in singles:
+        issues.append({"kind": "beam", "status": "single_line", "reason": "unpaired_line",
+                       "dwgHandle": s["handle"], "revitId": None,
+                       "x": round((s["p"][0] + s["q"][0]) / 2.0, 1), "y": round((s["p"][1] + s["q"][1]) / 2.0, 1),
+                       "devMm": None, "dwgWidth": None, "revitWidth": None, "revitType": None,
+                       "dwgLengthMm": round(_seg_len(s["p"], s["q"]), 1), "revitLengthMm": None})
+
+    total = cov = same = 0.0
+    for c in dwg:
+        L = _seg_len(c["p"], c["q"])
+        n = max(1, int(L // SAMPLE))
+        for k in range(n):
+            f = (k + 0.5) / n
+            pt = (c["p"][0] + (c["q"][0] - c["p"][0]) * f, c["p"][1] + (c["q"][1] - c["p"][1]) * f)
+            total += L / n
+            hit = hit_same = False
+            for r in rv:
+                if _angle_between(c["p"], c["q"], r["p"], r["q"]) <= PAR_TOL and _pt_seg(pt, r["p"], r["q"]) <= TOL:
+                    hit = True
+                    if r["b"] is not None and _close(c["w"], r["b"]):
+                        hit_same = True
+                        break
+            cov += L / n if hit else 0.0
+            same += L / n if hit_same else 0.0
+    coverage = {"dwgLengthM": round(total / 1000.0, 3),
+                "coveredPct": cov / total * 100.0 if total else 0.0,
+                "coveredSameWidthPct": same / total * 100.0 if total else 0.0,
+                "revitWidthUnknown": sum(1 for r in rv if r["b"] is None)}
+    counts = {"dwg": len(dwg), "revit": len(rv), "paired": len(ud)}
+    return status, counts, issues, coverage
+
+
 def layer_census(doc, limit=30):
     n = {}
     for e in doc.modelspace():
@@ -388,26 +662,37 @@ def audit(payload):
     revit = payload.get("revit") or {}
     kinds, issues, failed = {}, [], False
 
-    if layers.get("column"):
-        dwg, info = extract_columns(doc, layers["column"], frame)
-        status, counts, iss = compare_columns(dwg, revit.get("columns") or [])
-        k = dict(audited=True, layer=layers["column"], counts=counts, status=status, fail=None, **info)
-        if counts["dwg"] == 0:
+    def finish(name, k, info):
+        k.update(info)
+        if k["counts"]["dwg"] == 0:
             k["fail"] = "0 items compared"
             k["layersAvailable"] = layer_census(doc)
-            failed = True
         for key, what in (("tooDeepInserts", "nested deeper than %d levels" % MAX_BLOCK_DEPTH),
                           ("unreadableInserts", "could not be exploded")):
             if info[key]:
-                warnings.append("%d block insert(s) %s and were not read" % (info[key], what))
-        kinds["column"] = k
+                warnings.append("%s layer: %d block insert(s) %s and were not read" % (name, info[key], what))
+        kinds[name] = k
+        return k["fail"] is not None
+
+    if layers.get("column"):
+        dwg, info = extract_columns(doc, layers["column"], frame)
+        status, counts, iss = compare_columns(dwg, revit.get("columns") or [])
+        failed |= finish("column", dict(audited=True, layer=layers["column"], counts=counts, status=status,
+                                        fail=None), info)
         issues += iss
     else:
         kinds["column"] = {"audited": False}
-    for name in ("beam", "grid"):
-        kinds[name] = {"audited": False}
-        if layers.get(name):
-            warnings.append("%s audit is not implemented yet; layer %r ignored" % (name, layers[name]))
+    if layers.get("beam"):
+        dwg, singles, info = extract_beams(doc, layers["beam"], frame)
+        status, counts, iss, coverage = compare_beams(dwg, singles, revit.get("beams") or [])
+        failed |= finish("beam", dict(audited=True, layer=layers["beam"], counts=counts, status=status,
+                                      coverage=coverage, fail=None), info)
+        issues += iss
+    else:
+        kinds["beam"] = {"audited": False}
+    kinds["grid"] = {"audited": False}
+    if layers.get("grid"):
+        warnings.append("grid audit is not implemented yet; layer %r ignored" % layers["grid"])
 
     out = {"schema": SCHEMA, "success": True,
            "cad": {"path": payload["cadPath"], "insunits": ins, "unitScaleMm": scale},

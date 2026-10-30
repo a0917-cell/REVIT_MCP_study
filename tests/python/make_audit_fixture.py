@@ -129,15 +129,134 @@ def _draw_as_insert(doc, msp, shape, k, n):
     msp.add_blockref(name, (at[0] / k, at[1] / k), dxfattribs={"layer": ins_layer, "rotation": rot})
 
 
+# ---------------------------------------------------------------- beams
+BEAM = "S-BEAM"
+W = 400  # default beam width, mm
+
+# (key, dwg drawing, revit beams [(x1, y1, x2, y2, b)], expected statuses of the DWG/extra side)
+#   dwg drawing: ("pair", x1, y1, x2, y2, w)  two lines offset +-w/2 from the centreline
+#                ("pair_split", ...)          same, but one side drawn as two collinear pieces
+#                ("single", x1, y1, x2, y2)   one lone line (the import tool ignores these)
+#                ("tee",)                      main beam with one side broken by a secondary beam
+#                ("pline", x1, y1, x2, y2, w)  short beam drawn as one closed polyline
+#                None                          revit only
+BEAM_CASES = [
+    ("match",     ("pair_split", 0, 0, 6000, 0, W),      [(0, 0, 6000, 0, W)],                ["match"]),
+    ("reversed",  ("pair", 0, 10000, 6000, 10000, W),    [(6000, 10000, 0, 10000, W)],        ["match"]),
+    ("offset",    ("pair", 0, 20000, 6000, 20000, W),    [(0, 20020, 6000, 20020, W)],        ["offset"]),
+    ("width",     ("pair", 0, 30000, 6000, 30000, W),    [(0, 30000, 6000, 30000, 500)],      ["size_mismatch"]),
+    ("break",     ("pair", 0, 40000, 6000, 40000, W),    [(0, 40000, 5000, 40000, W)],        ["break_diff"]),
+    ("missing",   ("pair", 0, 50000, 6000, 50000, W),    [],                                  ["missing"]),
+    # extra beam laid 3 deg off across the start of "missing": it must neither pair with it nor
+    # count as covering it, although its first ~1 m runs within 50 mm of that centreline
+    ("extra",     None,                                  [(0, 50000, 6000, 50000 + 6000 * math.tan(math.radians(3)), W)],
+     ["extra"]),
+    # import tool run twice: second beam on top of "match"
+    ("double",    None,                                  [(0, 0, 6000, 0, W)],                ["extra"]),
+    ("single",    ("single", 0, 70000, 5000, 70000),     [],                                  []),
+    # two parallel beams 2 m apart: the facing lines must not pair into a phantom 2 m-wide beam
+    ("parallel",  ("pair2",),                            [(0, 80000, 6000, 80000, W), (0, 82400, 6000, 82400, W)],
+     ["match", "match"]),
+    ("tee",       ("tee",),                              [(0, 100000, 5800, 100000, W), (6200, 100000, 12000, 100000, W),
+                                                          (6000, 96000, 6000, 99800, W)], ["match", "match", "match"]),
+    # end caps of a 2 m polyline beam are 400 long and 2 m apart: must not become a phantom beam
+    ("pline",     ("pline", 0, 110000, 2000, 110000, W), [(0, 110000, 2000, 110000, W)],      ["match"]),
+    # sides drawn +-0.03 deg off horizontal: directions 0.03 and 179.97 must land in one cluster
+    ("wrap",      ("wrap",),                             [(0, 120000, 6000, 120000, W)],      ["match"]),
+    # two touching beams sharing their middle line: two 400 beams, not one 800 phantom
+    ("shared",    ("shared",),                           [(0, 130000, 6000, 130000, W), (0, 130400, 6000, 130400, W)],
+     ["match", "match"]),
+]
+
+
+def _line(msp, a, b, k):
+    msp.add_line((a[0] / k, a[1] / k), (b[0] / k, b[1] / k), dxfattribs={"layer": BEAM})
+
+
+def _offset_lines(x1, y1, x2, y2, w):
+    L = math.hypot(x2 - x1, y2 - y1)
+    nx, ny = -(y2 - y1) / L * w / 2.0, (x2 - x1) / L * w / 2.0
+    return ((x1 + nx, y1 + ny), (x2 + nx, y2 + ny)), ((x1 - nx, y1 - ny), (x2 - nx, y2 - ny))
+
+
+def _draw_beams(msp, k):
+    for _, dwg, _, _ in BEAM_CASES:
+        if dwg is None:
+            continue
+        kind = dwg[0]
+        if kind in ("pair", "pair_split"):
+            top, bot = _offset_lines(*dwg[1:])
+            _line(msp, top[0], top[1], k)
+            if kind == "pair":
+                _line(msp, bot[0], bot[1], k)
+            else:
+                m = ((bot[0][0] + bot[1][0]) / 2.0, (bot[0][1] + bot[1][1]) / 2.0)
+                _line(msp, bot[0], m, k)
+                _line(msp, m, bot[1], k)
+        elif kind == "single":
+            _line(msp, dwg[1:3], dwg[3:5], k)
+        elif kind == "pair2":
+            for y in (80000, 82400):
+                top, bot = _offset_lines(0, y, 6000, y, W)
+                _line(msp, top[0], top[1], k)
+                _line(msp, bot[0], bot[1], k)
+        elif kind == "tee":
+            _line(msp, (0, 100200), (12000, 100200), k)
+            _line(msp, (0, 99800), (5800, 99800), k)
+            _line(msp, (6200, 99800), (12000, 99800), k)
+            _line(msp, (5800, 99800), (5800, 96000), k)
+            _line(msp, (6200, 99800), (6200, 96000), k)
+        elif kind == "pline":
+            _, x1, y1, x2, y2, w = dwg
+            pts = [(x1, y1 - w / 2.0), (x2, y1 - w / 2.0), (x2, y1 + w / 2.0), (x1, y1 + w / 2.0)]
+            msp.add_lwpolyline([(x / k, y / k) for x, y in pts], close=True, dxfattribs={"layer": BEAM})
+        elif kind == "wrap":
+            _line(msp, (0, 120200), (6000, 120203), k)
+            _line(msp, (0, 119800), (6000, 119797), k)
+        elif kind == "shared":
+            for y in (129800, 130200, 130600):
+                _line(msp, (0, y), (6000, y), k)
+        else:
+            raise ValueError(kind)
+
+
+def _beam_expected():
+    status = {}
+    for _, _, _, sts in BEAM_CASES:
+        for s in sts:
+            status[s] = status.get(s, 0) + 1
+    centre = [(0, 0, 6000, 0), (0, 10000, 6000, 10000), (0, 20000, 6000, 20000), (0, 30000, 6000, 30000),
+              (0, 40000, 6000, 40000), (0, 50000, 6000, 50000), (0, 80000, 6000, 80000),
+              (0, 82400, 6000, 82400), (0, 100000, 5800, 100000), (6200, 100000, 12000, 100000),
+              (6000, 96000, 6000, 99800), (0, 110000, 2000, 110000), (0, 120000, 6000, 120000),
+              (0, 130000, 6000, 130000), (0, 130400, 6000, 130400)]
+    total = sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2 in centre)
+    covered = total - 6000 - 1000          # missing beam, and the 1 m the "break" beam stops short
+    same_width = covered - 6000            # the "width" beam is covered but by a 500 beam
+    return {
+        "status": status,
+        "dwg": len(centre),
+        "revit": sum(len(c[2]) for c in BEAM_CASES),
+        "paired": len(centre) - status.get("missing", 0),
+        "single_lines": 1,
+        "short_segments": 2,
+        "coverage_pct": covered / total * 100.0,
+        "coverage_same_width_pct": same_width / total * 100.0,
+    }
+
+
+BEAM_EXPECTED = _beam_expected()
+
 INSUNITS_MM_PER_UNIT = {4: 1.0, 5: 10.0, 6: 1000.0}
 BLOCK_INSERTS = sum(1 for c in CASES if c[1] is not None) + 2   # + duplicate + tiny
 
 
-def build(out_dir, insunits=4, layer=COL, as_insert=False):
+def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None):
     """Write fixture.dxf and input.json into out_dir; return the input.json path.
 
     insunits: DXF $INSUNITS code; the drawing is written in that unit, Revit data stays in mm.
     layer: column layer name passed to the worker (pass a wrong one to test the 0-item guard).
+    beam_layer: beam layer passed to the worker; None leaves beams unaudited (they are always drawn).
     as_insert: draw every column as a block reference (see _draw_as_insert), plus a decoy
                column-sized block on a furniture layer that must not be read.
     """
@@ -158,6 +277,8 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False):
         msp.add_blockref("DECOY", (40000 / k, 0), dxfattribs={"layer": "A-FURN"})
     msp.add_lwpolyline([(30000 / k, 0), (31000 / k, 0), (31000 / k, 1000 / k)], dxfattribs={"layer": COL})
     msp.add_line((30000 / k, 5000 / k), (32000 / k, 5000 / k), dxfattribs={"layer": COL})
+    doc.layers.add(BEAM)
+    _draw_beams(msp, k)
     dxf_path = os.path.join(out_dir, "fixture.dxf")
     doc.saveas(dxf_path)
 
@@ -168,13 +289,21 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False):
         x, y, b, h, rot = rv
         columns.append({"id": 1000 + i, "x": x, "y": y, "b": b, "h": h, "rotationDeg": rot,
                         "typeName": "%dx%d" % (b, h), "familyName": "RC Column", "key": key})
+    beams = []
+    for i, (key, _, rv, _) in enumerate(BEAM_CASES):
+        for j, (x1, y1, x2, y2, b) in enumerate(rv):
+            beams.append({"id": 5000 + 10 * i + j, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "b": b, "h": 700,
+                          "typeName": "B_%dx700" % b, "usage": "Girder", "key": key})
+    layers = {"column": layer}
+    if beam_layer:
+        layers["beam"] = beam_layer
     payload = {
         "schema": 1,
         "cadPath": dxf_path,
         "unitScaleMm": None,
         "transform": {"originMm": [0, 0, 0], "basisX": [1, 0, 0], "basisY": [0, 1, 0], "basisZ": [0, 0, 1]},
-        "layers": {"column": layer},
-        "revit": {"columns": columns},
+        "layers": layers,
+        "revit": {"columns": columns, "beams": beams},
     }
     in_path = os.path.join(out_dir, "input.json")
     with open(in_path, "w", encoding="utf-8") as f:

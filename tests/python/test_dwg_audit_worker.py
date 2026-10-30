@@ -110,6 +110,7 @@ class EndToEndColumns(unittest.TestCase):
         code, out = self.audit()
         self.assertFalse(out["kinds"]["beam"]["audited"])
         self.assertFalse(out["kinds"]["grid"]["audited"])
+        self.assertFalse(any(i["kind"] == "beam" for i in out["issues"]))
 
     def test_schema_mismatch_is_an_error(self):
         in_path = F.build(self.tmp)
@@ -135,6 +136,63 @@ class EndToEndColumns(unittest.TestCase):
         p = subprocess.run([sys.executable, WORKER, in_path], capture_output=True)
         p.stdout.decode("ascii")
         self.assertIn("柱-不存在", json.loads(p.stdout)["kinds"]["column"]["layer"])
+
+
+class EndToEndBeams(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def audit(self, **kw):
+        code, out, err = run_worker(F.build(self.tmp, beam_layer=F.BEAM, **kw))
+        self.assertIsNotNone(out, err)
+        return code, out
+
+    def check_beams(self, out):
+        bm = out["kinds"]["beam"]
+        E = F.BEAM_EXPECTED
+        self.assertTrue(bm["audited"])
+        self.assertEqual(bm["status"], E["status"])
+        self.assertEqual(bm["counts"], {"dwg": E["dwg"], "revit": E["revit"], "paired": E["paired"]})
+        self.assertEqual(bm["singleLines"], E["single_lines"])
+        self.assertEqual(bm["shortSegments"], E["short_segments"])
+        self.assertAlmostEqual(bm["coverage"]["coveredPct"], E["coverage_pct"], delta=0.5)
+        self.assertAlmostEqual(bm["coverage"]["coveredSameWidthPct"], E["coverage_same_width_pct"], delta=0.5)
+
+    def test_seeded_beam_differences(self):
+        code, out = self.audit()
+        self.assertEqual(code, 0)
+        self.check_beams(out)
+
+    def test_beams_in_cm(self):
+        code, out = self.audit(insunits=5)
+        self.check_beams(out)
+
+    def test_issue_rows(self):
+        code, out = self.audit()
+        rows = [i for i in out["issues"] if i["kind"] == "beam"]
+        singles = [i for i in rows if i["status"] == "single_line"]
+        self.assertEqual(len(singles), 1)
+        self.assertTrue(singles[0]["dwgHandle"])
+        self.assertIsNone(singles[0]["revitId"])
+        brk = [i for i in rows if i["status"] == "break_diff"]
+        self.assertEqual(len(brk), 1)
+        self.assertAlmostEqual(brk[0]["devMm"], 1000.0, delta=1.0)
+        n_non_match = sum(v for k, v in F.BEAM_EXPECTED["status"].items() if k != "match")
+        self.assertEqual(len(rows), n_non_match + F.BEAM_EXPECTED["single_lines"])
+
+    def test_dwg_beam_widths(self):
+        code, out = self.audit()
+        widths = [i["dwgWidth"] for i in out["issues"] if i["kind"] == "beam" and i["status"] == "size_mismatch"]
+        self.assertEqual(len(widths), 1)
+        self.assertAlmostEqual(widths[0], 400.0, delta=0.5)
+
+    def test_wrong_beam_layer_fails(self):
+        code, out, err = run_worker(F.build(self.tmp, beam_layer="NOPE"))
+        self.assertEqual(code, 3)
+        self.assertEqual(out["kinds"]["beam"]["fail"], "0 items compared")
 
 
 class BlockWalk(unittest.TestCase):
