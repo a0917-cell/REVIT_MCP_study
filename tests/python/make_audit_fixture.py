@@ -68,10 +68,10 @@ def _rect_pts(cx, cy, w, h, ang):
     return pts
 
 
-def _draw(msp, shape, k):
+def _draw(msp, shape, k, layer=COL):
     """Draw one shape in drawing units (mm divided by k)."""
     kind = shape[0]
-    att = {"layer": COL}
+    att = {"layer": layer}
     sc = lambda pts: [(x / k, y / k) for x, y in pts]
     if kind == "rect":
         _, cx, cy, w, h, ang = shape
@@ -98,25 +98,64 @@ def _draw(msp, shape, k):
         raise ValueError(kind)
 
 
+def _block_shape(shape):
+    """(shape drawn centred at the origin and unrotated, insert point, insert rotation)."""
+    kind, cx, cy = shape[0], shape[1], shape[2]
+    if kind == "rect":
+        return ("rect", 0, 0, shape[3], shape[4], 0), (cx, cy), shape[5]
+    return (kind, 0, 0) + tuple(shape[3:]), (cx, cy), 0
+
+
+def _draw_as_insert(doc, msp, shape, k, n):
+    """Draw a shape as a block reference. Exercises the CAD layer rules on purpose:
+    - default: block content on layer "0", INSERT on the column layer (content inherits it)
+    - "lines": content on the column layer itself, INSERT on layer "0" (content keeps its layer)
+    - "chamfer": nested, outer block holds an INSERT of the inner block, both on "0"
+    """
+    local, at, rot = _block_shape(shape)
+    name = "COLBLK_%d" % n
+    blk = doc.blocks.new(name)
+    if shape[0] == "lines":
+        _draw(blk, local, k, layer=COL)
+        ins_layer = "0"
+    elif shape[0] == "chamfer":
+        inner = doc.blocks.new(name + "_IN")
+        _draw(inner, local, k, layer="0")
+        blk.add_blockref(inner.name, (0, 0), dxfattribs={"layer": "0"})
+        ins_layer = COL
+    else:
+        _draw(blk, local, k, layer="0")
+        ins_layer = COL
+    msp.add_blockref(name, (at[0] / k, at[1] / k), dxfattribs={"layer": ins_layer, "rotation": rot})
+
+
 INSUNITS_MM_PER_UNIT = {4: 1.0, 5: 10.0, 6: 1000.0}
+BLOCK_INSERTS = sum(1 for c in CASES if c[1] is not None) + 2   # + duplicate + tiny
 
 
-def build(out_dir, insunits=4, layer=COL):
+def build(out_dir, insunits=4, layer=COL, as_insert=False):
     """Write fixture.dxf and input.json into out_dir; return the input.json path.
 
     insunits: DXF $INSUNITS code; the drawing is written in that unit, Revit data stays in mm.
     layer: column layer name passed to the worker (pass a wrong one to test the 0-item guard).
+    as_insert: draw every column as a block reference (see _draw_as_insert), plus a decoy
+               column-sized block on a furniture layer that must not be read.
     """
     k = INSUNITS_MM_PER_UNIT[insunits]
     doc = ezdxf.new()
     doc.header["$INSUNITS"] = insunits
     doc.layers.add(COL)
     msp = doc.modelspace()
-    for _, dwg, _, _, _ in CASES:
-        if dwg is not None:
-            _draw(msp, dwg, k)
-    _draw(msp, CASES[DUPLICATE_OF][1], k)
-    _draw(msp, TINY, k)
+    shapes = [c[1] for c in CASES if c[1] is not None] + [CASES[DUPLICATE_OF][1], TINY]
+    for n, shape in enumerate(shapes):
+        if as_insert:
+            _draw_as_insert(doc, msp, shape, k, n)
+        else:
+            _draw(msp, shape, k)
+    if as_insert:
+        decoy = doc.blocks.new("DECOY")
+        _draw(decoy, ("rect", 0, 0, 600, 800, 0), k, layer="0")
+        msp.add_blockref("DECOY", (40000 / k, 0), dxfattribs={"layer": "A-FURN"})
     msp.add_lwpolyline([(30000 / k, 0), (31000 / k, 0), (31000 / k, 1000 / k)], dxfattribs={"layer": COL})
     msp.add_line((30000 / k, 5000 / k), (32000 / k, 5000 / k), dxfattribs={"layer": COL})
     dxf_path = os.path.join(out_dir, "fixture.dxf")

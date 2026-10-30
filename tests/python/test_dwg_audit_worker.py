@@ -78,6 +78,22 @@ class EndToEndColumns(unittest.TestCase):
                 self.assertTrue(i["dwgHandle"])
                 self.assertIsNotNone(i["revitId"])
 
+    def test_columns_drawn_as_blocks_give_same_result(self):
+        code, out = self.audit(as_insert=True)
+        self.assertEqual(code, 0)
+        self.check_columns(out)
+        self.assertEqual(out["kinds"]["column"]["blockInserts"], F.BLOCK_INSERTS)
+        self.assertEqual(out["warnings"], [])
+
+    def test_plain_drawing_reports_no_block_inserts(self):
+        code, out = self.audit()
+        self.assertEqual(out["kinds"]["column"]["blockInserts"], 0)
+
+    def test_blocks_in_cm(self):
+        code, out = self.audit(insunits=5, as_insert=True)
+        self.assertEqual(code, 0)
+        self.check_columns(out)
+
     def test_drawing_in_cm_gives_same_result(self):
         code, out = self.audit(insunits=5)
         self.assertEqual(code, 0)
@@ -119,6 +135,23 @@ class EndToEndColumns(unittest.TestCase):
         p = subprocess.run([sys.executable, WORKER, in_path], capture_output=True)
         p.stdout.decode("ascii")
         self.assertIn("柱-不存在", json.loads(p.stdout)["kinds"]["column"]["layer"])
+
+
+class BlockWalk(unittest.TestCase):
+    def test_block_inserts_counts_top_level_references_only(self):
+        # one placed block holding two nested column blocks: 2 columns, 1 top-level insert
+        import ezdxf
+        doc = ezdxf.new()
+        inner = doc.blocks.new("C")
+        inner.add_lwpolyline([(-300, -400), (300, -400), (300, 400), (-300, 400)], close=True)
+        pair = doc.blocks.new("PAIR")
+        pair.add_blockref("C", (0, 0))
+        pair.add_blockref("C", (5000, 0))
+        doc.modelspace().add_blockref("PAIR", (0, 0), dxfattribs={"layer": "S-COL"})
+        cols, info = W.extract_columns(doc, "S-COL", W.Frame(1.0, {}))
+        self.assertEqual(len(cols), 2)
+        self.assertEqual(info["blockInserts"], 1)
+        self.assertEqual(len(set(c["handle"] for c in cols)), 2)
 
 
 class Geometry(unittest.TestCase):

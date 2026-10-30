@@ -218,14 +218,45 @@ def _line_loops(segments):
     return loops, open_n
 
 
+MAX_BLOCK_DEPTH = 8
+
+
+def walk(entities, stats, parent_layer=None, parent_handle=None, top=None, depth=0):
+    """Yield (entity, effective layer, handle, top-level INSERT handle or None), exploding INSERTs.
+
+    CAD layer rule: block content on layer "0" takes the layer of the INSERT that places it;
+    content on any other layer keeps its own. Nested blocks apply the rule at every level.
+    Handles of block content are "<insert handle>/<index>" since virtual entities have none.
+    """
+    for i, e in enumerate(entities):
+        own = e.dxf.get("layer", "0")
+        lyr = parent_layer if (parent_layer is not None and own == "0") else own
+        h = e.dxf.handle if parent_handle is None else "%s/%d" % (parent_handle, i)
+        if e.dxftype() == "INSERT":
+            if depth >= MAX_BLOCK_DEPTH:
+                stats["tooDeepInserts"] += 1
+                continue
+            try:
+                children = list(e.virtual_entities())
+            except Exception:
+                stats["unreadableInserts"] += 1
+                continue
+            for item in walk(children, stats, lyr, h, top or h, depth + 1):
+                yield item
+        else:
+            yield e, lyr, h, top
+
+
 def extract_columns(doc, layer, frame):
-    msp = doc.modelspace()
-    shapes, segments, open_n, inserts = [], [], 0, 0
-    for e in msp:
-        if e.dxf.get("layer") != layer:
+    shapes, segments, open_n, other = [], [], 0, 0
+    stats = {"tooDeepInserts": 0, "unreadableInserts": 0}
+    tops = set()
+    for e, lyr, h, top in walk(doc.modelspace(), stats):
+        if lyr != layer:
             continue
+        if top is not None:
+            tops.add(top)
         t = e.dxftype()
-        h = e.dxf.handle
         if t == "LWPOLYLINE":
             pts = [frame.pt(v) for v in e.vertices_in_wcs()]
             if e.closed:
@@ -243,8 +274,8 @@ def extract_columns(doc, layer, frame):
         elif t == "CIRCLE":
             c = e.ocs().to_wcs(e.dxf.center)
             shapes.append(("circle", (frame.pt(c), 2.0 * e.dxf.radius * frame.len_scale), h))
-        elif t == "INSERT":
-            inserts += 1
+        else:
+            other += 1
     loops, open_lines = _line_loops(segments)
     for pts, hs in loops:
         shapes.append(("poly", pts, ";".join(hs)))
@@ -273,7 +304,10 @@ def extract_columns(doc, layer, frame):
             dup += 1
         else:
             kept.append(c)
-    return kept, {"excluded": excluded, "duplicates": dup, "openGeometry": open_n, "skippedInserts": inserts}
+    info = {"excluded": excluded, "duplicates": dup, "openGeometry": open_n,
+            "otherEntities": other, "blockInserts": len(tops)}
+    info.update(stats)
+    return kept, info
 
 
 def layer_census(doc, limit=30):
@@ -362,8 +396,10 @@ def audit(payload):
             k["fail"] = "0 items compared"
             k["layersAvailable"] = layer_census(doc)
             failed = True
-        if info["skippedInserts"]:
-            warnings.append("%d block insert(s) on the column layer were not read" % info["skippedInserts"])
+        for key, what in (("tooDeepInserts", "nested deeper than %d levels" % MAX_BLOCK_DEPTH),
+                          ("unreadableInserts", "could not be exploded")):
+            if info[key]:
+                warnings.append("%d block insert(s) %s and were not read" % (info[key], what))
         kinds["column"] = k
         issues += iss
     else:

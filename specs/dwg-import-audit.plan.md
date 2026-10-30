@@ -25,7 +25,7 @@
 
 - [x] T0：把 ezdxf 裝進 Python 3.12（`py -3.12 -m pip install ezdxf` → 1.4.3）。原本計畫的「系統 python 3.11」是誤判：PATH 上的 `python` 其實是 hermes-agent 的 venv（3.11，沒有 pip），Revit 用 `FileName="python"` 啟動時也會撞到它，這又是模式 C 失效的另一個原因。所以 T9 的直譯器解析順序改為 `REVITMCP_PYTHON` → `py -3` → `python`（2026-10-30 使用者定案）
 - [x] T1：`dwg_audit_worker.py` 骨架加柱的整條路徑：讀 DXF（LWPOLYLINE／LINE 組成的矩形、CIRCLE），套用輸入 JSON 的 transform，比對中心點、b×h、寬深對調，輸出缺漏（附理由）與多出；`make_audit_fixture.py` 產生合成 DXF、Revit 端 JSON 與 `EXPECTED` — done when：柱的部分符合 AC1，圖層名稱給錯時符合 AC3（depends: T0）⚠ **C#↔Python 的 JSON 契約在這裡定**，帶 `schema: 1` 欄位；兩端同一個 commit 改，回退就是 revert 該 commit
-- [ ] T2：柱改用 INSERT 圖塊（`virtual_entities` 炸開，含巢狀圖塊）— done when：AC2（depends: T1）
+- [x] T2：柱改用 INSERT 圖塊（`virtual_entities` 炸開，含巢狀圖塊）— done when：AC2（depends: T1）
 - [ ] T3：梁：雙線配對出中心線、端點 ≤50mm 配對、平行加重疊 ≥50%、「DWG 單線未建」、中心線覆蓋率 — done when：梁的部分符合 AC1（depends: T1）
 - [ ] T4：軸線：共線配對、泡泡（CIRCLE 內的文字或 ATTRIB，D3）、名稱比對 — done when：軸號跳號 1,2,4 的 fixture 報出「名稱不符」（depends: T1）
 - [ ] T5：標籤→型別比對（D2），柱、梁共用一支函式；標籤取構件最近的文字 — done when：`B1`→`B1_50 x 70` 判一致，`B1`→`B10_…` 和 `b1`→`B1_…` 判不符（depends: T1, T3）
@@ -47,7 +47,9 @@
 - M4：正方形的特例分支是死碼。一般路徑本來就同時接受 0° 和 90°，所以已經刪掉，改在 docstring 說明理由。
 - M12：拿掉一對一配對時，測試依然全綠。原因是 fixture 從來沒有出現兩個 Revit 柱搶同一個 DWG 矩形的情形。已補上 `double_built` 案例，模擬翻模工具執行兩次的狀況，這在實際作業中確實會發生。
 
-T2 前已知的缺口：圖層上的 INSERT 目前只計數（`skippedInserts`，並附警示），不會讀取內容。
+**T2（2026-10-30）**：新增 `walk()`，遞迴炸開 INSERT，最多 8 層。圖層規則照 CAD 慣例：圖塊內容在 `0` 層時繼承 INSERT 的圖層，在其他圖層時保留自己的圖層。圖塊內容的 handle 記為 `<insert>/<index>`。摘要新增四個計數：`blockInserts`（頂層 INSERT 數）、`otherEntities`、`tooDeepInserts`、`unreadableInserts`；後兩者不為 0 時會發出警示，不靜默略過。fixture 加了 `as_insert` 模式，三種圖層情境都有涵蓋：內容在 `0` 層而 INSERT 在柱圖層、內容在柱圖層而 INSERT 在 `0` 層、巢狀圖塊；另外放一個 `A-FURN` 圖層的同尺寸誘餌圖塊。測試共 17 項。
+
+**mutation 探針：新增 6 個（M14–M19），第一輪就全數抓到；累計 18/18。** 誘餌圖塊沒有專屬的探針，因為想不出一個不做作的突變能只打中它，所以它目前只算防禦性 fixture，不算驗證過的覆蓋。
 
 ## 並行性
 
