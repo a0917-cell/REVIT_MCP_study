@@ -30,7 +30,7 @@
 - [x] T4：軸線：共線配對、泡泡（CIRCLE 內的文字或 ATTRIB，D3）、名稱比對 — done when：軸號跳號 1,2,4 的 fixture 報出「名稱不符」（depends: T1）
 - [x] T5：標籤→型別比對（D2），柱、梁共用一支函式；標籤取構件最近的文字 — done when：`B1`→`B1_50 x 70` 判一致，`B1`→`B10_…` 和 `b1`→`B1_…` 判不符（depends: T1, T3）
 - [x] T6：單位與錯位守衛：`$INSUNITS` 換算；`=0` 時試 mm/cm/m，取配對數最多的比例並在摘要回報；柱的中位偏移 >500mm 時發警示，不輸出逐筆差異 — done when：AC4（depends: T1）⚠ ImportInstance transform 本身是否已含單位縮放還沒確認，要到 T12 實機驗
-- [ ] T7：寫 `issues.csv`（含 DXF handle、ElementId、空白 `verdict` 欄）；摘要每一類都附 N／M／K 分母 — done when：fixture 輸出的 CSV 列數等於 `EXPECTED` 的差異總數（depends: T2–T6）
+- [x] T7：寫 `issues.csv`（含 DXF handle、ElementId、空白 `verdict` 欄）；摘要每一類都附 N／M／K 分母 — done when：fixture 輸出的 CSV 列數等於 `EXPECTED` 的差異總數（depends: T2–T6）
 - [ ] T8：mutation 探針：每個守衛（0 項、錯位、對調、單線、D2 邊界）各改壞一次，測試必須轉紅 — done when：探針全數被抓到，紀錄寫進 plan 末尾（depends: T7）
 - [ ] T9：`MCP/Core/DwgAuditExecutor.cs`：找連結 CAD 與其路徑、transform，依 D1 收集該樓層、落在 CAD 範圍內的結構柱、梁、軸線（含柱的旋轉與型別寬深），寫暫存 JSON；依 `REVITMCP_PYTHON` → `py -3` → `python` 的順序啟動 worker（stdout 以 UTF-8 讀取；worker 輸出已是 ASCII）；回傳結果；`CommandExecutor.cs` 加 case — done when：`dotnet build -c Release.R23` 0 errors（depends: T1 契約）
 - [ ] T10：`dwg-audit-tools.ts`（`readOnlyHint: true`）、`index.ts` 三個 profile、`gen-tools-index.py` 分類 B、重新產生 `tools-index.html` — done when：`npm run build` 加上 `gen-tools-index.py --check` 都通過（depends: T9）
@@ -109,6 +109,20 @@
 - 測試共 48 項。
 
 **mutation 探針：新增 12 個（M51–M62），累計 60/60。** 第一次全量跑時 M55、M56 存活：原本的測試只有一種「大半沒建」的情境，兩個守衛任何一個都擋得住，所以拿掉其中一個測試照樣通過。替兩個守衛各寫一個只有它擋得住的情境時，發現 M55 原本的條件「平移後配對數 > 原位置配對數」太弱：5 根柱只建了 2 根時，平移一跨能配對 3 根，3 > 2 就會誤判成錯位。已改成「> 兩倍」，並新增 M62 守住「兩倍」這個係數。探針腳本新增一個選擇性參數，可指定只重跑部分探針。
+
+**T7（2026-10-30）**：
+- **issues.csv**：payload 新增 `outputDir`；有給就寫 `<outputDir>/issues.csv`，輸出 `issuesCsv: {path, rows}`；沒給則為 `null`，不寫檔（C# 端 T9 一律會給）。每個 issue 一列，`verdict` 欄留空放最後。欄位固定為三類 issue 欄位的聯集，識別欄（kind、status、reason、dwgHandle、revitId）放最前面。issue 帶了表頭沒有的欄位就**報錯**（`extrasaction="raise"`），不悄悄丟欄。檔案用 UTF-8 BOM，Excel 打開中文型別名才不會亂碼。錯位時（exit 4）只寫表頭，0 列（AC4）。
+- **摘要分母**：新增 `summary` 字串陣列，每類一行 `<kind>: dwg N, revit M, paired K; R issue row(s)`；失敗附 `; FAIL: 0 items compared`；未稽核寫 `<kind>: not audited`；錯位時寫出被扣下的列數，加註 `withheld (link misaligned)`。
+- **分母核對**：測試確認三類都滿足 `dwg = paired + missing`、`revit = paired + extra`，且各狀態加總等於 `paired + missing + extra`。這條是描述現狀，新增時本來就綠。
+- 全 fixture 實際輸出：柱 dwg 13／revit 12／paired 10、12 列；梁 15／16／14、8 列；軸線 10／11／9、8 列；共 28 列 = `EXPECTED` 差異總數。
+- **識別欄防 Excel 改寫**（使用者 2026-10-30 選「加防護」）：Excel 開 CSV 時，會把 handle `1E3` 讀成科學記號 1000、把圖塊子物件的 `12/3` 和軸號 `1-1` 讀成日期，存檔後就回不去。`dwgHandle`、`dwgLabel`、`revitType`、`revitName` 有值時改寫成 `="值"`，內部的 `"` 加倍，空值維持空白。順帶效果：以 `=` 開頭的標籤會被當成字面文字，不會被當公式執行。代價是用 Excel 以外的程式讀這份 CSV 時，要先剝掉 `="` 和 `"`。JSON 的 `issues` 不受影響。
+- 測試共 58 項。
+
+**mutation 探針：新增 14 個（M63–M76），全數抓到。**
+- M63–M72 第一輪就全抓到；加防護後 M65 的定位字串改了，要更新定位。
+- 加防護後重跑 M63–M76，14/14。
+- M2–M62 最後一次全量是在加防護之前（70/70）。防護只動 `write_issues_csv`，沒碰它們的定位字串。**累計 74/74。**
+- **事故**：有一輪探針在跑 M72 時被中斷，worker 停在改壞的版本上，下一次開工時測試是紅的。探針一次只套一個 mutant，把那一處改回去，測試就回綠了。教訓：探針中途被中斷時，worker 不會自動還原，開工先跑一次測試。T8 搬進 repo 時應改成「先複製一份備份、結束時比對 hash」，並把中斷後如何還原寫進用法說明。
 
 ## 並行性
 

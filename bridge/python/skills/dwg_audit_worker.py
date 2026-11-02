@@ -6,6 +6,8 @@ Output: one JSON object on stdout, ASCII-escaped (the Revit side reads the pipe 
         non-UTF-8 default); exit 0 = audited, 3 = an audited kind compared 0 items,
         4 = the CAD link looks misaligned (per-item issues withheld),
         1 = error (unreadable input, missing CAD file, ezdxf missing).
+        With outputDir set, every issue is also a row of <outputDir>/issues.csv with a blank
+        verdict column for a person to fill in.
 
 This extractor is deliberately independent of DwgColumnExecutor / DwgBeamExecutor /
 GridFromDwg: it reads raw DXF entities with ezdxf and uses its own shape rules
@@ -15,10 +17,12 @@ reappear here and cancel itself out. Do not import or port their extraction code
 Input contract (schema 1):
   cadPath       DXF/DWG on disk (DWG needs ODA File Converter)
   unitScaleMm   mm per drawing unit, or null to derive from $INSUNITS
+  outputDir     folder for issues.csv, or null to write no sheet
   transform     {originMm, basisX, basisY, basisZ}: drawing (mm) -> Revit internal (mm)
   layers        {column?, beam?, grid?, columnText?, beamText?, gridText?}
   revit.columns [{id, x, y, b, h, rotationDeg, typeName, familyName}]  (mm, deg)
 """
+import csv
 import json
 import math
 import os
@@ -908,6 +912,58 @@ def detect_misalignment(dwg_pts, rv_pts):
             "pairedAsIs": as_is, "pairedIfShifted": shifted}
 
 
+# ---------------------------------------------------------------- report
+ISSUES_CSV = "issues.csv"
+# Union of the issue fields of every kind, identity first. An issue carrying a field missing
+# here makes the writer raise: a new field must be added, never silently dropped from the sheet.
+CSV_FIELDS = ["kind", "status", "reason", "dwgHandle", "revitId", "x", "y", "devMm",
+              "dwgShape", "dwgSize", "revitSize", "dwgWidth", "revitWidth",
+              "dwgLengthMm", "revitLengthMm", "dwgLabel", "revitType", "revitName", "verdict"]
+# Identifiers Excel would rewrite on open (handle 1E3 -> 1000, 12/3 or grid 1-1 -> a date) and keep
+# rewritten on save. Written as ="..." they display as typed; this also keeps a label that starts
+# with = from running as a formula.
+CSV_TEXT_FIELDS = ("dwgHandle", "dwgLabel", "revitType", "revitName")
+
+
+def _excel_text(v):
+    return '="%s"' % str(v).replace('"', '""')
+
+
+def write_issues_csv(out_dir, issues):
+    """One row per issue plus a blank verdict column. BOM so Excel reads it as UTF-8."""
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, ISSUES_CSV)
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction="raise")
+        w.writeheader()
+        for i in issues:
+            row = dict(i, verdict="")
+            for k in CSV_TEXT_FIELDS:
+                if row.get(k) is not None:
+                    row[k] = _excel_text(row[k])
+            w.writerow(row)
+    return {"path": path, "rows": len(issues)}
+
+
+def summary_lines(kinds, issues, withheld):
+    """Every audited kind states its denominators: DWG extracted N, Revit collected M, paired K."""
+    lines = []
+    for name in ("column", "beam", "grid"):
+        k = kinds[name]
+        if not k.get("audited"):
+            lines.append("%s: not audited" % name)
+            continue
+        c = k["counts"]
+        line = "%s: dwg %d, revit %d, paired %d; %d issue row(s)" % (
+            name, c["dwg"], c["revit"], c["paired"], sum(1 for i in issues if i["kind"] == name))
+        if withheld:
+            line += " withheld (link misaligned)"
+        if k.get("fail"):
+            line += "; FAIL: " + k["fail"]
+        lines.append(line)
+    return lines
+
+
 # ---------------------------------------------------------------- driver
 def audit(payload):
     if payload.get("schema") != SCHEMA:
@@ -939,14 +995,17 @@ def audit(payload):
     warnings, issues = run["warnings"], run["issues"]
     alignment = detect_misalignment(*run["alignPoints"])
     code = 3 if run["failed"] else 0
-    if alignment.get("misaligned"):
+    withheld = bool(alignment.get("misaligned"))
+    if withheld:
         warnings.append("CAD link looks misaligned by %s mm (%d member(s) would pair if shifted, %d pair as drawn);"
                         " fix the link position before reading per-item results"
                         % (alignment["offsetMm"], alignment["pairedIfShifted"], alignment["pairedAsIs"]))
         issues = []
         code = 4
+    sheet = write_issues_csv(payload["outputDir"], issues) if payload.get("outputDir") else None
     out = {"schema": SCHEMA, "success": True, "cad": cad, "alignment": alignment,
-           "warnings": warnings, "kinds": run["kinds"], "issues": issues}
+           "summary": summary_lines(run["kinds"], run["issues"], withheld),
+           "warnings": warnings, "kinds": run["kinds"], "issues": issues, "issuesCsv": sheet}
     return out, code
 
 

@@ -6,6 +6,7 @@ Run (needs ezdxf; Revit not required):
 The end-to-end cases run the worker as a subprocess so the CLI, the JSON contract and the
 exit codes are exercised, not just the functions behind them.
 """
+import csv
 import json
 import os
 import shutil
@@ -393,6 +394,112 @@ class UnitsAndAlignment(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(out["alignment"]["misaligned"])
         self.assertGreater(len(out["issues"]), 0)
+
+
+class IssuesSheet(unittest.TestCase):
+    """issues.csv is the sheet a person fills in; the summary carries every denominator."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def audit(self, **kw):
+        kw.setdefault("beam_layer", F.BEAM)
+        kw.setdefault("grid_layer", F.GRID)
+        code, out, err = run_worker(F.build(self.tmp, output_dir=os.path.join(self.tmp, "out"), **kw))
+        self.assertIsNotNone(out, err)
+        return code, out
+
+    def read_sheet(self, out):
+        with open(out["issuesCsv"]["path"], encoding="utf-8-sig", newline="") as f:
+            return list(csv.reader(f))
+
+    def test_one_row_per_seeded_difference(self):
+        code, out = self.audit()
+        self.assertEqual(code, 0)
+        non_match = lambda E: sum(v for k, v in E["status"].items() if k != "match")
+        want = (non_match(F.EXPECTED) + non_match(F.BEAM_EXPECTED) + F.BEAM_EXPECTED["single_lines"]
+                + non_match(F.GRID_EXPECTED))
+        self.assertEqual(len(self.read_sheet(out)) - 1, want)
+        self.assertEqual(out["issuesCsv"]["rows"], want)
+        self.assertEqual(os.path.dirname(out["issuesCsv"]["path"]), os.path.join(self.tmp, "out"))
+
+    def test_rows_carry_the_issues_and_a_blank_verdict(self):
+        code, out = self.audit()
+        sheet = self.read_sheet(out)
+        header, rows = sheet[0], sheet[1:]
+        self.assertEqual(header[:5], ["kind", "status", "reason", "dwgHandle", "revitId"])
+        self.assertEqual(header[-1], "verdict")
+        self.assertEqual(len(rows), len(out["issues"]))
+        for row, issue in zip(rows, out["issues"]):
+            cells = dict(zip(header, row))
+            self.assertEqual(cells["verdict"], "")
+            for k, v in issue.items():
+                if k in W.CSV_TEXT_FIELDS and v is not None:
+                    self.assertEqual(cells[k], '="%s"' % v, k)
+                else:
+                    self.assertEqual(cells[k], "" if v is None else str(v), k)
+
+    def test_identifiers_survive_excel_number_and_date_parsing(self):
+        # Excel turns a bare 1E3 into 1000 and 12/3 into a date, and a saved sheet keeps the damage.
+        # ="..." makes it show the literal text; an embedded quote is doubled, and a leading = stays text.
+        W.write_issues_csv(self.tmp, [
+            {"kind": "column", "status": "missing", "dwgHandle": "1E3", "dwgLabel": "1-1"},
+            {"kind": "beam", "status": "extra", "dwgHandle": "12/3", "revitType": 'B1 "x"'},
+            {"kind": "grid", "status": "name_mismatch", "dwgLabel": "=1+1", "revitName": "3", "revitId": 9001},
+        ])
+        with open(os.path.join(self.tmp, W.ISSUES_CSV), encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual([r["dwgHandle"] for r in rows], ['="1E3"', '="12/3"', ""])
+        self.assertEqual([r["dwgLabel"] for r in rows], ['="1-1"', "", '="=1+1"'])
+        self.assertEqual(rows[1]["revitType"], '="B1 ""x"""')
+        self.assertEqual(rows[2]["revitName"], '="3"')
+        self.assertEqual(rows[2]["revitId"], "9001")
+
+    def test_sheet_opens_in_excel_as_utf8(self):
+        code, out = self.audit()
+        with open(out["issuesCsv"]["path"], "rb") as f:
+            self.assertEqual(f.read(3), b"\xef\xbb\xbf")
+
+    def test_an_issue_field_the_sheet_lacks_is_an_error_not_a_dropped_column(self):
+        with self.assertRaises(ValueError):
+            W.write_issues_csv(self.tmp, [{"kind": "column", "status": "missing", "surprise": 1}])
+
+    def test_misaligned_link_gives_a_header_only_sheet(self):
+        code, out = self.audit(origin=(1000, 0))
+        self.assertEqual(code, 4)
+        self.assertEqual(len(self.read_sheet(out)), 1)
+        self.assertEqual(out["issuesCsv"]["rows"], 0)
+        self.assertTrue(any("withheld" in line for line in out["summary"]))
+
+    def test_without_output_dir_no_sheet_is_written(self):
+        code, out, err = run_worker(F.build(self.tmp))
+        self.assertIsNone(out["issuesCsv"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, W.ISSUES_CSV)))
+
+    def test_summary_gives_every_denominator(self):
+        code, out = self.audit()
+        for kind, E in (("column", F.EXPECTED), ("beam", F.BEAM_EXPECTED), ("grid", F.GRID_EXPECTED)):
+            rows = sum(1 for i in out["issues"] if i["kind"] == kind)
+            self.assertIn("%s: dwg %d, revit %d, paired %d; %d issue row(s)"
+                          % (kind, E["dwg"], E["revit"], E["paired"], rows), out["summary"])
+
+    def test_summary_marks_failed_and_unaudited_kinds(self):
+        code, out, err = run_worker(F.build(self.tmp, layer="NOPE"))
+        self.assertEqual(code, 3)
+        self.assertIn("beam: not audited", out["summary"])
+        self.assertIn("column: dwg 0, revit %d, paired 0; %d issue row(s); FAIL: 0 items compared"
+                      % (F.EXPECTED["revit"], F.EXPECTED["revit"]), out["summary"])
+
+    def test_denominators_reconcile_with_status_counts(self):
+        code, out = self.audit()
+        for kind in ("column", "beam", "grid"):
+            c, st = out["kinds"][kind]["counts"], out["kinds"][kind]["status"]
+            self.assertEqual(c["dwg"], c["paired"] + st.get("missing", 0), kind)
+            self.assertEqual(c["revit"], c["paired"] + st.get("extra", 0), kind)
+            self.assertEqual(sum(st.values()), c["paired"] + st.get("missing", 0) + st.get("extra", 0), kind)
 
 
 class MisalignmentRules(unittest.TestCase):

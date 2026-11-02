@@ -385,7 +385,7 @@ BLOCK_INSERTS = sum(1 for c in CASES if c[1] is not None) + 2   # + duplicate + 
 
 
 def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid_layer=None, labels=False,
-          header=None, origin=(0, 0), unit_scale=None, only_revit=None):
+          header=None, origin=(0, 0), unit_scale=None, only_revit=None, output_dir=None):
     """Write fixture.dxf and input.json into out_dir; return the input.json path.
 
     insunits: DXF $INSUNITS code; the drawing is written in that unit, Revit data stays in mm.
@@ -401,6 +401,7 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid
     origin: transform origin (mm) handed to the worker; non-zero simulates a misplaced CAD link.
     unit_scale: unitScaleMm override in the payload (None = let the worker decide).
     only_revit: keep only these column case keys on the Revit side (simulates an unbuilt floor).
+    output_dir: outputDir in the payload, where the worker writes issues.csv (None = no sheet).
     """
     k = INSUNITS_MM_PER_UNIT[insunits]
     doc = ezdxf.new()
@@ -469,6 +470,7 @@ def build(out_dir, insunits=4, layer=COL, as_insert=False, beam_layer=None, grid
         "schema": 1,
         "cadPath": dxf_path,
         "unitScaleMm": unit_scale,
+        "outputDir": output_dir,
         "transform": {"originMm": [origin[0], origin[1], 0],
                       "basisX": [1, 0, 0], "basisY": [0, 1, 0], "basisZ": [0, 0, 1]},
         "layers": layers,
