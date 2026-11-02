@@ -32,7 +32,7 @@
 - [x] T6：單位與錯位守衛：`$INSUNITS` 換算；`=0` 時試 mm/cm/m，取配對數最多的比例並在摘要回報；柱的中位偏移 >500mm 時發警示，不輸出逐筆差異 — done when：AC4（depends: T1）⚠ ImportInstance transform 本身是否已含單位縮放還沒確認，要到 T12 實機驗
 - [x] T7：寫 `issues.csv`（含 DXF handle、ElementId、空白 `verdict` 欄）；摘要每一類都附 N／M／K 分母 — done when：fixture 輸出的 CSV 列數等於 `EXPECTED` 的差異總數（depends: T2–T6）
 - [x] T8：mutation 探針：每個守衛（0 項、錯位、對調、單線、D2 邊界）各改壞一次，測試必須轉紅 — done when：探針全數被抓到，紀錄寫進 plan 末尾（depends: T7）
-- [ ] T9：`MCP/Core/DwgAuditExecutor.cs`：找連結 CAD 與其路徑、transform，依 D1 收集該樓層、落在 CAD 範圍內的結構柱、梁、軸線（含柱的旋轉與型別寬深），寫暫存 JSON；依 `REVITMCP_PYTHON` → `py -3` → `python` 的順序啟動 worker（stdout 以 UTF-8 讀取；worker 輸出已是 ASCII）；回傳結果；`CommandExecutor.cs` 加 case — done when：`dotnet build -c Release.R23` 0 errors（depends: T1 契約）
+- [x] T9：`MCP/Core/DwgAuditExecutor.cs`：找連結 CAD 與其路徑、transform，依 D1 收集該樓層、落在 CAD 範圍內的結構柱、梁、軸線（含柱的旋轉與型別寬深），寫暫存 JSON；依 `REVITMCP_PYTHON` → `py -3` → `python` 的順序啟動 worker（stdout 以 UTF-8 讀取；worker 輸出已是 ASCII）；回傳結果；`CommandExecutor.cs` 加 case — done when：`dotnet build -c Release.R23` 0 errors（depends: T1 契約）
 - [ ] T10：`dwg-audit-tools.ts`（`readOnlyHint: true`）、`index.ts` 三個 profile、`gen-tools-index.py` 分類 B、重新產生 `tools-index.html` — done when：`npm run build` 加上 `gen-tools-index.py --check` 都通過（depends: T9）
 - [ ] T11：`.gemini/scripts/revit-build-deploy.ps1` 把 `bridge/python/skills/*.py` 複製到 DLL 同層 — done when：部署後 ProgramData 的 `RevitMCP\` 底下有兩支 worker（depends: —，可和 T1–T10 並行；不同 repo，各自 commit）
 - [ ] T12：實機冒煙：新開一個空專案，連結合成 DXF，跑三支翻模工具，再跑 `audit_dwg_import` — done when：差異清單和 `EXPECTED` 對得上，並確認 T6 的 transform 假設（depends: T9–T11）⚠ 改完 TS schema 要**重啟 Claude session** 才會看到新工具；部署時一律帶 `-ProjectRoot`
@@ -138,6 +138,17 @@
 - **plan 原列的守衛和探針對照**：0 項 → M29；錯位 → M51、M57（另有 M52–M62）；對調 → M3；單線 → M23；D2 邊界 → M43、M44、M45。
 - **探針 harness 本身也做了 mutation**：11 個探針（scratchpad），11/11 第一輪全抓到。寫的過程刪掉兩段多餘程式：每個探針後的內層 `try/finally`（下一個探針本來就從原文重寫），以及刪備份前的 hash 比對（`_write` 失敗會丟例外，執行到不了刪除）。
 - **結果**：全量 **74/74**，沒有 SKIP。測試共 72 項（worker 58、harness 14）。
+
+**T9（2026-11-02）**：`MCP/Core/DwgAuditExecutor.cs` 加上 `CommandExecutor.cs` 的 `audit_dwg_import` case。開工前問了四個不確定點，使用者全照建議：
+- **Revit 端尺寸取自實體幾何，不讀型別參數**。柱：實體邊的頂點轉到柱自身座標系，取 XY 外接框得 b×h，旋轉角取 `GetTransform().BasisX`。梁：頂點投影到「水平、垂直梁軸」方向，取跨距得寬。理由：翻模工具的 `DetectParams` 找不到 b/h 時，會退而取最小的兩個 double 參數。寫錯參數時型別值看起來對，實際斷面卻是錯的，量幾何才抓得到。量不到的梁寬給 `null`，worker 計入 `revitWidthUnknown`。
+- **多支 CAD 連結不猜**：只有一支就用它；有多支時報錯，並列出每支的 id 與檔名，要呼叫端帶 `cadId`。「匯入」的 CAD 一律報錯（讀不到原始檔）。
+- **`outputDir` 預設**：`文件\RevitMCP\dwg-audit\yyyyMMdd-HHmmss\`。`input.json` 也寫在同一夾，T12／T14 可以直接拿來在 Revit 外重跑 worker。
+- **柱收結構柱＋建築柱**，每筆帶 `category`。D1 原文只寫結構柱，但 `create_columns_from_dwg` 也能建建築柱，只收結構柱的話，那種案子會整批報缺漏。
+- **D1 範圍**：柱以 `FAMILY_BASE_LEVEL_PARAM`、梁以 `INSTANCE_REFERENCE_LEVEL_PARAM` 等於視圖的 `GenLevel` 為準（沒有該參數時退回 `LevelId`）。位置要落在 CAD 外框外擴 1m 以內：柱看柱心，梁看任一端點或中點。網格線不屬於樓層，改用「本視圖看得到，且外框和 CAD 範圍相交」。弧形梁、弧形網格不稽核，列在 `revitSkipped`。有傳 `elementIds` 時，只收清單內的元件。
+- **啟動 worker**：直譯器依序試 `REVITMCP_PYTHON` → `py -3` → `python`，只在「啟動不了」（`Win32Exception`）時才換下一個；啟動了但缺 ezdxf，由 worker 自己報錯，不換。stdout 和 stderr 都以 UTF-8 非同步讀取，避免 stderr 寫滿緩衝區時卡住。逾時 300 秒（DWG 要先經 ODA 轉檔）。worker 找法：DLL 同層 → 往上 6 層的 `bridge/python/skills` → `%APPDATA%\RevitMCP`。
+- **回傳**：worker 的 JSON 原樣回傳，另外附加 `exitCode`、`outcome`、`python`、`inputJson`、`cadId`、`level`、`revitSkipped`。exit 3／4 仍屬正常結果（`outcome` 寫明原因）；exit 1 或 `success:false` 則拋例外。欄名刻意不用 `verdict`，那是 `issues.csv` 留給人工判定的欄。
+- **獨立性**：沒有呼叫翻模工具的任何函式。`GetCadFilePath` 和 worker 找法照 `DwgColumnExecutor` 的寫法另寫一份，因為原本那兩個是 private，而且是連結路徑的查找，不是萃取邏輯。
+- **驗證**：`dotnet build -c Release.R23` → 0 錯誤。新檔只有 nullable 類警告（CS86xx），和 repo 既有的 3465 條同類。C# 端沒有測試專案，收集與量測邏輯要到 T12 實機才驗得到。T12 要特別看兩點：柱 b×h 的軸向和 worker 的約定（b 沿柱的 local X）是否一致，以及 `GetTotalTransform` 的 basis 是否為單位向量。
 
 ## 並行性
 
