@@ -33,7 +33,7 @@
 - [x] T7：寫 `issues.csv`（含 DXF handle、ElementId、空白 `verdict` 欄）；摘要每一類都附 N／M／K 分母 — done when：fixture 輸出的 CSV 列數等於 `EXPECTED` 的差異總數（depends: T2–T6）
 - [x] T8：mutation 探針：每個守衛（0 項、錯位、對調、單線、D2 邊界）各改壞一次，測試必須轉紅 — done when：探針全數被抓到，紀錄寫進 plan 末尾（depends: T7）
 - [x] T9：`MCP/Core/DwgAuditExecutor.cs`：找連結 CAD 與其路徑、transform，依 D1 收集該樓層、落在 CAD 範圍內的結構柱、梁、軸線（含柱的旋轉與型別寬深），寫暫存 JSON；依 `REVITMCP_PYTHON` → `py -3` → `python` 的順序啟動 worker（stdout 以 UTF-8 讀取；worker 輸出已是 ASCII）；回傳結果；`CommandExecutor.cs` 加 case — done when：`dotnet build -c Release.R23` 0 errors（depends: T1 契約）
-- [ ] T10：`dwg-audit-tools.ts`（`readOnlyHint: true`）、`index.ts` 三個 profile、`gen-tools-index.py` 分類 B、重新產生 `tools-index.html` — done when：`npm run build` 加上 `gen-tools-index.py --check` 都通過（depends: T9）
+- [x] T10：`dwg-audit-tools.ts`（`readOnlyHint: true`）、`index.ts` 三個 profile、`gen-tools-index.py` 分類 B、重新產生 `tools-index.html` — done when：`npm run build` 加上 `gen-tools-index.py --check` 都通過（depends: T9）
 - [ ] T11：`.gemini/scripts/revit-build-deploy.ps1` 把 `bridge/python/skills/*.py` 複製到 DLL 同層 — done when：部署後 ProgramData 的 `RevitMCP\` 底下有兩支 worker（depends: —，可和 T1–T10 並行；不同 repo，各自 commit）
 - [ ] T12：實機冒煙：新開一個空專案，連結合成 DXF，跑三支翻模工具，再跑 `audit_dwg_import` — done when：差異清單和 `EXPECTED` 對得上，並確認 T6 的 transform 假設（depends: T9–T11）⚠ 改完 TS schema 要**重啟 Claude session** 才會看到新工具；部署時一律帶 `-ProjectRoot`
 - [ ] T13：`domain/dwg-import-audit.md` SOP、`CODE_MAP.md` 新增一行、`verify-qaqc.ps1` 全綠 — done when：verify-qaqc 0 FAIL（depends: T10）
@@ -149,6 +149,25 @@
 - **回傳**：worker 的 JSON 原樣回傳，另外附加 `exitCode`、`outcome`、`python`、`inputJson`、`cadId`、`level`、`revitSkipped`。exit 3／4 仍屬正常結果（`outcome` 寫明原因）；exit 1 或 `success:false` 則拋例外。欄名刻意不用 `verdict`，那是 `issues.csv` 留給人工判定的欄。
 - **獨立性**：沒有呼叫翻模工具的任何函式。`GetCadFilePath` 和 worker 找法照 `DwgColumnExecutor` 的寫法另寫一份，因為原本那兩個是 private，而且是連結路徑的查找，不是萃取邏輯。
 - **驗證**：`dotnet build -c Release.R23` → 0 錯誤。新檔只有 nullable 類警告（CS86xx），和 repo 既有的 3465 條同類。C# 端沒有測試專案，收集與量測邏輯要到 T12 實機才驗得到。T12 要特別看兩點：柱 b×h 的軸向和 worker 的約定（b 沿柱的 local X）是否一致，以及 `GetTotalTransform` 的 basis 是否為單位向量。
+
+**T10（2026-11-02）**：
+- **工具定義**：`MCP-Server/src/tools/dwg-audit-tools.ts` 定義 `audit_dwg_import`，參數為 spec §3 的七個，另加 `cadId`、`elementIds`、`unitScaleMm`。三個構件圖層至少要給一個，這條由 C# 端檢查，schema 不設 `required`。
+- **加入 profile**：`index.ts` 的 full、architect、structural 三個 profile 都加上這支工具，也就是原本就有 `dwgBeamTools` 的三個；mep 沒有。用 `MCP_PROFILE` 逐一載入 registry 確認過。
+- **唯讀標註**：`audit_` 不是唯讀前綴，不處理的話會落到預設的寫入型。因此在 `annotations.ts` 的 `OVERRIDE` 覆寫為 `readOnlyHint:true`，理由同 `export_*`：讀模型，寫的是外部檔。QA/QC 9-3 從 C# handler 反查，確認它沒有開 Transaction。
+- **標題**：description 的第一子句原本太長，被截斷在「CAD 範圍內的」。改成先寫一句短的「以 DWG 為基準稽核柱、樑、網格線的翻模結果。」。
+- **工具索引頁**：
+  - `gen-tools-index.py` 分類 B 加入 `dwg-audit-tools`，說明文字補一句「另含唯讀的 DWG 翻模稽核」，因為原本只寫「產生或修改」。
+  - 頁面上的唯讀說明原本只舉 `export_*` 與 `capture_view_image` 會寫外部檔，補上 `audit_dwg_import`。
+  - **RED→GREEN**：先建置、還沒歸類時，`--check` 失敗，訊息點名「模組 dwg-audit-tools 未歸類」。歸類並重新產生後 `[OK]`。改了標題之後先跑 `--check`，它抓到頁面過期；重新產生後才回綠。
+- **工具數 239→240**：verify-qaqc 7-2 抓到 21 處文件還寫 239。共改 24 處，分布在 12 個檔，包括 `gen-skills-index.py` 裡寫死的那句；不改的話，`skills-index.html` 會和生成結果不一致。`239px`（CSS）和 `index.html` 的歷史紀錄「工具 220→239」刻意不動。
+- **驗證**：
+  - `npm run build` exit 0。
+  - `gen-tools-index.py --check` 與 `gen-skills-index.py --check` 都 OK。
+  - `verify-qaqc.ps1`：78 PASS / 2 FAIL，兩個 FAIL 都和這次無關，T10 開工前就已存在：
+    - README.md:17 的 domain 數寫 90，實際是 94；
+    - meetup 報名連結的 eventDate 2026-10-24 已過期。
+
+  T13 要求 verify-qaqc 0 FAIL，這兩項到 T13 處理：T13 新增 domain 文件後，domain 數本來就要再改一次。
 
 ## 並行性
 
