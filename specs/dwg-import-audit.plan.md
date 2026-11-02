@@ -34,7 +34,8 @@
 - [x] T8：mutation 探針：每個守衛（0 項、錯位、對調、單線、D2 邊界）各改壞一次，測試必須轉紅 — done when：探針全數被抓到，紀錄寫進 plan 末尾（depends: T7）
 - [x] T9：`MCP/Core/DwgAuditExecutor.cs`：找連結 CAD 與其路徑、transform，依 D1 收集該樓層、落在 CAD 範圍內的結構柱、梁、軸線（含柱的旋轉與型別寬深），寫暫存 JSON；依 `REVITMCP_PYTHON` → `py -3` → `python` 的順序啟動 worker（stdout 以 UTF-8 讀取；worker 輸出已是 ASCII）；回傳結果；`CommandExecutor.cs` 加 case — done when：`dotnet build -c Release.R23` 0 errors（depends: T1 契約）
 - [x] T10：`dwg-audit-tools.ts`（`readOnlyHint: true`）、`index.ts` 三個 profile、`gen-tools-index.py` 分類 B、重新產生 `tools-index.html` — done when：`npm run build` 加上 `gen-tools-index.py --check` 都通過（depends: T9）
-- [ ] T11：`.gemini/scripts/revit-build-deploy.ps1` 把 `bridge/python/skills/*.py` 複製到 DLL 同層 — done when：部署後 ProgramData 的 `RevitMCP\` 底下有兩支 worker（depends: —，可和 T1–T10 並行；不同 repo，各自 commit）
+- [x] T11：`.gemini/scripts/revit-build-deploy.ps1` 把 `bridge/python/skills/*_worker.py` 複製到 DLL 同層 — done when：部署後 ProgramData 的 `RevitMCP\` 底下有兩支 worker（depends: —，可和 T1–T10 並行；不同 repo，各自 commit）。**目前只在假 ProgramData 驗過**：Revit 開著，正式部署挪到 T12 開頭
+- [ ] T12 前置：關掉 Revit，執行 `revit-build-deploy.ps1 -ProjectRoot <本 clone>`，確認 VERIFY 那一行寫著 `workers=2/2`。T9 的新 DLL 也是這一步才部署上去
 - [ ] T12：實機冒煙：新開一個空專案，連結合成 DXF，跑三支翻模工具，再跑 `audit_dwg_import` — done when：差異清單和 `EXPECTED` 對得上，並確認 T6 的 transform 假設（depends: T9–T11）⚠ 改完 TS schema 要**重啟 Claude session** 才會看到新工具；部署時一律帶 `-ProjectRoot`
 - [ ] T13：`domain/dwg-import-audit.md` SOP、`CODE_MAP.md` 新增一行、`verify-qaqc.ps1` 全綠 — done when：verify-qaqc 0 FAIL（depends: T10）
 - [ ] T14：實機 DWG 驗收（AC7）：使用者提供路徑，DWG 需要 ODA File Converter — done when：`issues.csv` 每一列都填了 `verdict`，並統計「工具錯」的筆數（depends: T12；blocked：DWG 路徑、ODA）⚠ ODA 是免費下載，但要先確認是否需要註冊或接受授權條款
@@ -168,6 +169,26 @@
     - meetup 報名連結的 eventDate 2026-10-24 已過期。
 
   T13 要求 verify-qaqc 0 FAIL，這兩項到 T13 處理：T13 新增 domain 文件後，domain 數本來就要再改一次。
+
+### T11 紀錄（2026-11-02，改的是 `.gemini` repo）
+
+- **使用者的三項決定**：
+  - 只複製 `*_worker.py`。`dxf_parser_skill.py` 會 import clr，是 Dynamo 用的腳本，不複製。
+  - 驗證時逐支比對 SHA256，有缺檔或不一致就 Fail。
+  - Revit 開著（PID 8716），所以先用假的 ProgramData 驗。
+- **改動**：
+  - 新增 `-LogPath` 參數，讓測試不寫進正式 log。
+  - 來源一支 `*_worker.py` 都沒有時，在動到任何目標檔之前就 Fail。
+  - worker 跟 DLL 放在同一個 try 區塊裡複製。
+  - VERIFY 那一行加上 `workers=N/M`。比對用 `Test-Path -PathType Leaf` 加 hash。
+- **測試**：`scripts/test-revit-build-deploy.py`，7 項。
+  - 做法：在暫存夾建假的 project 和假的 ProgramData，用子程序跑真腳本，參數 `-SkipBuild -Force`。
+  - 先寫測試，6/6 失敗，失敗原因都是「部署成功、但 worker 沒有被複製」。補實作後 7/7 通過。
+  - 正式 log 的時間戳停在 10-27，沒有被測試寫入。
+- **mutation 探針**：7 個抓到 6 個。
+  - 第一輪 M4–M6 全部漏網：fixture 裡的複製一定成功，驗證那一段的 Fail 根本走不到。
+  - 補了一個 fixture：在目標位置放一個跟 worker 同名的資料夾，`Copy-Item` 會把檔案複製進那個資料夾、不報錯，這樣就能走到驗證的 Fail。
+  - 唯一還漏的是 M5（拿掉 hash 比對）：沒有 fixture 能做出「複製沒報錯、落地也是檔案，但內容不符」的狀況。hash 比對保留當防線，不算進覆蓋率。
 
 ## 並行性
 
