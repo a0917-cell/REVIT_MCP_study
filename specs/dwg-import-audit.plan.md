@@ -31,7 +31,7 @@
 - [x] T5：標籤→型別比對（D2），柱、梁共用一支函式；標籤取構件最近的文字 — done when：`B1`→`B1_50 x 70` 判一致，`B1`→`B10_…` 和 `b1`→`B1_…` 判不符（depends: T1, T3）
 - [x] T6：單位與錯位守衛：`$INSUNITS` 換算；`=0` 時試 mm/cm/m，取配對數最多的比例並在摘要回報；柱的中位偏移 >500mm 時發警示，不輸出逐筆差異 — done when：AC4（depends: T1）⚠ ImportInstance transform 本身是否已含單位縮放還沒確認，要到 T12 實機驗
 - [x] T7：寫 `issues.csv`（含 DXF handle、ElementId、空白 `verdict` 欄）；摘要每一類都附 N／M／K 分母 — done when：fixture 輸出的 CSV 列數等於 `EXPECTED` 的差異總數（depends: T2–T6）
-- [ ] T8：mutation 探針：每個守衛（0 項、錯位、對調、單線、D2 邊界）各改壞一次，測試必須轉紅 — done when：探針全數被抓到，紀錄寫進 plan 末尾（depends: T7）
+- [x] T8：mutation 探針：每個守衛（0 項、錯位、對調、單線、D2 邊界）各改壞一次，測試必須轉紅 — done when：探針全數被抓到，紀錄寫進 plan 末尾（depends: T7）
 - [ ] T9：`MCP/Core/DwgAuditExecutor.cs`：找連結 CAD 與其路徑、transform，依 D1 收集該樓層、落在 CAD 範圍內的結構柱、梁、軸線（含柱的旋轉與型別寬深），寫暫存 JSON；依 `REVITMCP_PYTHON` → `py -3` → `python` 的順序啟動 worker（stdout 以 UTF-8 讀取；worker 輸出已是 ASCII）；回傳結果；`CommandExecutor.cs` 加 case — done when：`dotnet build -c Release.R23` 0 errors（depends: T1 契約）
 - [ ] T10：`dwg-audit-tools.ts`（`readOnlyHint: true`）、`index.ts` 三個 profile、`gen-tools-index.py` 分類 B、重新產生 `tools-index.html` — done when：`npm run build` 加上 `gen-tools-index.py --check` 都通過（depends: T9）
 - [ ] T11：`.gemini/scripts/revit-build-deploy.ps1` 把 `bridge/python/skills/*.py` 複製到 DLL 同層 — done when：部署後 ProgramData 的 `RevitMCP\` 底下有兩支 worker（depends: —，可和 T1–T10 並行；不同 repo，各自 commit）
@@ -94,7 +94,7 @@
 
 **mutation 探針：新增 9 個（M42–M50），第一輪全數抓到。** 另外有兩個舊探針（M26、M30），因為程式改動導致定位字串失效，原本被 SKIP；更新定位後也都抓到。**累計 48/48。** 這也說明 SKIP 不能算成「抓到」：探針腳本會把找不到定位字串的情況印出來，每一輪都要先確認沒有 SKIP。
 
-**T8 剩下的事**：探針腳本目前放在 session scratchpad（`mutate_t1.py`），要搬進 repo（`tests/python/mutate_dwg_audit.py`），之後才能重跑。
+**T8 剩下的事**：探針腳本目前放在 session scratchpad（`mutate_t1.py`），要搬進 repo（`tests/python/mutate_dwg_audit.py`），之後才能重跑。（T8 已完成，見下方）
 
 **T6（2026-10-30）**：
 - **單位比例**：依序取 `unitScaleMm` 覆寫（override）→ `$INSUNITS` 換算（insunits）→ 猜測（guessed）。`$INSUNITS=0` 或代碼不在換算表時，分別用 mm、cm、m 三種比例各跑一次完整比對，取配對總數最多的那個；同分時取 mm。三種比例的得分都輸出在 `unitScaleScores`，並發出警示。
@@ -123,6 +123,21 @@
 - 加防護後重跑 M63–M76，14/14。
 - M2–M62 最後一次全量是在加防護之前（70/70）。防護只動 `write_issues_csv`，沒碰它們的定位字串。**累計 74/74。**
 - **事故**：有一輪探針在跑 M72 時被中斷，worker 停在改壞的版本上，下一次開工時測試是紅的。探針一次只套一個 mutant，把那一處改回去，測試就回綠了。教訓：探針中途被中斷時，worker 不會自動還原，開工先跑一次測試。T8 搬進 repo 時應改成「先複製一份備份、結束時比對 hash」，並把中斷後如何還原寫進用法說明。
+
+**T8（2026-11-02）**：
+- **探針腳本進 repo**：`tests/python/mutate_dwg_audit.py`，共 74 個探針。用法：`py -3 tests/python/mutate_dwg_audit.py [M51,M55 | --restore]`。全量約 15 分鐘，建議放背景跑。
+  - exit 0：全部抓到。
+  - exit 1：有 SKIP 或 SURVIVED。SKIP 不算抓到。
+  - exit 2：拒絕開跑。原因可能是開跑前測試就紅、有殘留備份，或探針 id 打錯。id 打錯會拒絕，否則會回報「caught 0/0」。
+- **只跑 worker 的測試**：每個探針只跑 `test_dwg_audit_worker.py`。`test_mutate_dwg_audit.py` 會讀 worker 本身，在任何 mutant 下都是紅的，如果一起跑，每個探針都會白白算成「抓到」。
+- **防中斷**：開跑前把 worker 複製成 `<worker>.mutate-backup`，寫回原檔後才刪。Ctrl+C 會還原。程序被殺時備份會留著，下次開跑就拒絕，要先 `--restore`。備份副檔名不是 `.py`，T11 的部署腳本不會把它當 worker 複製出去。
+- **真實演練**：跑 `M2,M3,M5` 子集，約第 28 秒（正在跑 mutant 時）用 `taskkill /T /F` 殺掉整棵程序樹。結果：worker 已被改、備份還在，重跑時 exit 2 並提示 `--restore`；`--restore` 之後 exit 0，hash 和開跑前一致，備份也刪掉了。2026-10-30 那次 M72 事故，在這套機制下會被擋住。
+- **`test_mutate_dwg_audit.py`**（14 項）：
+  - harness 的分類、還原、Ctrl+C、拒絕條件，都用暫存檔加假測試驗，不碰真的 worker。暫存檔刻意用 CRLF，確認還原的是原始 bytes 而不是文字。
+  - 另外檢查每個探針的定位字串在 worker 裡剛好出現一次。定位失效在平常跑測試時就會紅，不必等跑探針才看到 SKIP。
+- **plan 原列的守衛和探針對照**：0 項 → M29；錯位 → M51、M57（另有 M52–M62）；對調 → M3；單線 → M23；D2 邊界 → M43、M44、M45。
+- **探針 harness 本身也做了 mutation**：11 個探針（scratchpad），11/11 第一輪全抓到。寫的過程刪掉兩段多餘程式：每個探針後的內層 `try/finally`（下一個探針本來就從原文重寫），以及刪備份前的 hash 比對（`_write` 失敗會丟例外，執行到不了刪除）。
+- **結果**：全量 **74/74**，沒有 SKIP。測試共 72 項（worker 58、harness 14）。
 
 ## 並行性
 
