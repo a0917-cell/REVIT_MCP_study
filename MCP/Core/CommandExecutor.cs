@@ -901,6 +901,11 @@ namespace RevitMCP.Core
                         result = DwgAuditExecutor.AuditDwgImport(_uiApp.ActiveUIDocument.Document, parameters);
                         break;
 
+                    // === DWG 結構尺寸表 → CSV（唯讀，解析在 size_table_worker.py）===
+                    case "export_dwg_size_table":
+                        result = DwgSizeTableExecutor.ExportDwgSizeTable(_uiApp.ActiveUIDocument.Document, parameters);
+                        break;
+
                     case "get_linked_models":
                         result = GetLinkedModels();
                         break;

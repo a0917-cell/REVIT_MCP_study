@@ -44,7 +44,7 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
 - [x] T2b：`ezdxf_worker.py` 加第 3 個參數 `size_table_csv`（選填）— done when：worker 測試通過，只給兩個參數時輸出和改之前逐 byte 相同（depends: T2）
   - 給了這個參數時：每筆標籤多 `code`、`size{w,d,source}` 兩個欄位，另外輸出 `ignored` 筆數。
   - CSV 有錯時，回 `error`，訊息裡要有行號。
-- [ ] T2c：新 MCP 工具 `export_dwg_size_table`（唯讀）— done when：build 0 errors、`npm run build` 通過、`gen-tools-index --check` 通過，verify-qaqc 的工具數為 241（depends: T2）
+- [x] T2c：新 MCP 工具 `export_dwg_size_table`（唯讀）— done when：build 0 errors、`npm run build` 通過、`gen-tools-index --check` 通過，verify-qaqc 的工具數為 241（depends: T2）
   - C# handler：沿用 `PickCad`、`GetCadFilePath` 這兩段寫法；呼叫 `PythonWorker` 跑 `size_table_worker.py export`。
   - 預設輸出到 `文件\RevitMCP\size-tables\<CAD 名>.csv`。
   - TS：放在 `dwg-audit-tools.ts` 或新模組；在 annotations 標為唯讀；分類 B；工具數從 240 改為 241。
@@ -133,6 +133,26 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
 - **mutation 探針**：9/9 抓到。第一輪有 3 個顯示 SKIP，原因是 worker 檔是 CRLF，跨行的錨點字串比對不到。探針改成支援 CRLF 後重跑，都抓到了。SKIP 不算抓到。
 - **`tests/python`**：131 項全過。
 - **部署缺口（已解，同日）**：`revit-build-deploy.ps1` 只複製 `*_worker.py`，`size_table.py` 不會被部署到 DLL 同層，Revit 端一給 CSV 就會失敗。使用者決定改名為 `size_table_worker.py`（`git mv`），部署腳本不必改。它本來就會被 T2c 當 CLI 執行，本身就是 worker。下次部署時 VERIFY 那行應該顯示 `workers=3/3`。本段以上的紀錄保留當時的檔名 `size_table.py`。
+
+### T2c（2026-11-03）
+
+- **C#**：
+  - 新增 `MCP/Core/DwgSizeTableExecutor.cs`。沒有 Transaction，CSV 預設輸出到 `文件\RevitMCP\size-tables\<CAD 名>.csv`。
+  - 用 `PythonWorker` 執行 `size_table_worker.py export`，worker 回 `success:false` 時直接拋出它的錯誤訊息。回傳內容多附 `cadId`、`cadPath`、`python`、`next`。
+  - `DwgAuditExecutor` 的 `PickCad`、`GetCadFilePath` 改成 `internal`；`FindWorker` 多一個檔名參數，預設值不變，所以稽核工具的行為不受影響。
+  - 在 `CommandExecutor.cs` 新增 case。Release.R23 編譯 0 errors，只多了 nullable 警告。
+- **TS**：
+  - 工具加在 `dwg-audit-tools.ts`，分類 B 已經存在，三個 profile 自動帶到這支工具。
+  - `annotations.ts` 的 OVERRIDE 標為唯讀。原因是 `export_` 不是唯讀前綴，其他 `export_*` 也都是逐一覆寫。
+  - `gen-tools-index.py` 分類 B 的說明補上尺寸表匯出。
+  - 先跑 `--check` 是紅的（頁面過期），重新產生後轉綠。`npm run build` exit 0。
+  - tools-index 上的卡片顯示為唯讀、分類 B。
+- **工具數 240→241**：
+  - verify-qaqc 7-1 列出 21 處，用 `bump_domain_count.py`（照 qaqc 報的行號替換，對工具數一樣適用）改了 19 行；`gen-skills-index.py` 寫死的 1 處也改了，再重新產生頁面。
+  - **qaqc 的盲點**：README.md:17 的 `**240 MCP tools**`、README.zh-TW.md:17 的 `**240 個 MCP 工具**` 與 `**94 份專業 BIM SOP**` 三處，不在 qaqc 的比對樣式裡，qaqc 回報 0 FAIL 時這三處其實是錯的。最後一處表示 T13 改 domain 數時 zh-TW 那行漏改。三處已手動修正，並另外用 grep 掃過全站，沒有其他殘留。
+  - 尚未補上 qaqc 的比對樣式，留待之後處理。
+- **驗證**：verify-qaqc 80 PASS／0 FAIL；`gen-tools-index --check`、`gen-skills-index --check` 都是 OK。
+- **還沒實機驗證**：要到 T7 部署後，在 Revit 實際跑一次匯出。
 
 ## 風險
 

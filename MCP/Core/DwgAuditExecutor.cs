@@ -133,7 +133,8 @@ namespace RevitMCP.Core
         // ────────────────────────────────────────────────
         // CAD 連結
         // ────────────────────────────────────────────────
-        static ImportInstance PickCad(Document doc, ViewPlan vp, JToken cadIdTok)
+        // internal：export_dwg_size_table（DwgSizeTableExecutor）用同一套挑連結的規則
+        internal static ImportInstance PickCad(Document doc, ViewPlan vp, JToken cadIdTok)
         {
             if (cadIdTok != null && cadIdTok.Type != JTokenType.Null)
             {
@@ -158,7 +159,7 @@ namespace RevitMCP.Core
         }
 
         // 只有連結(Link CAD)才有外部檔案參考；回傳 null 表示路徑讀不到或檔案不存在
-        static string GetCadFilePath(Document doc, ImportInstance cad)
+        internal static string GetCadFilePath(Document doc, ImportInstance cad)
         {
             try
             {
@@ -337,21 +338,21 @@ namespace RevitMCP.Core
         // ────────────────────────────────────────────────
         // worker
         // ────────────────────────────────────────────────
-        static string FindWorker()
+        internal static string FindWorker(string name = WorkerName)
         {
             string asmDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-            string candidate = Path.Combine(asmDir, WorkerName);
+            string candidate = Path.Combine(asmDir, name);
             if (File.Exists(candidate)) return candidate;
 
             var dir = new DirectoryInfo(asmDir);
             for (int i = 0; i < 6 && dir != null; i++, dir = dir.Parent)
             {
-                candidate = Path.Combine(dir.FullName, "bridge", "python", "skills", WorkerName);
+                candidate = Path.Combine(dir.FullName, "bridge", "python", "skills", name);
                 if (File.Exists(candidate)) return candidate;
             }
 
             candidate = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "RevitMCP", WorkerName);
+                "RevitMCP", name);
             return File.Exists(candidate) ? candidate : null;
         }
 
