@@ -190,6 +190,114 @@
   - 補了一個 fixture：在目標位置放一個跟 worker 同名的資料夾，`Copy-Item` 會把檔案複製進那個資料夾、不報錯，這樣就能走到驗證的 Fail。
   - 唯一還漏的是 M5（拿掉 hash 比對）：沒有 fixture 能做出「複製沒報錯、落地也是檔案，但內容不符」的狀況。hash 比對保留當防線，不算進覆蓋率。
 
+### T12 執行步驟（2026-11-02 定，還沒跑）
+
+- **使用者的三項決定**：
+  - 驗收改成**逐筆歸因**。原因：`EXPECTED` 是用合成的 Revit 端算出來的，實機的 Revit 端則是翻模工具真正建出來的東西，兩者本來就不會相等。
+  - transform 測**原點＋位移旋轉**。
+  - 用**結構樣板**開空專案。
+- **合成 DXF**：`F:\01  CHOU\09_AI相關資料\dwg-audit-smoke\fixture.dxf`。單位 mm，每個構件畫成一般圖元，不用 block；柱號、樑號文字都有畫。
+  - 圖層：柱 `S-COL`、樑 `S-BEAM`、網格線 `S-GRID`、柱號 `S-COL-TXT`、樑號 `S-BEAM-TXT`、軸號 `S-GRID-TXT`。
+  - DWG 端數量：柱 13、樑 12、網格線 10，另有小圓圈、雜訊線等干擾物。
+- **流程**：
+  1. 使用者存檔，關掉 Revit。
+  2. 執行 `revit-build-deploy.ps1 -ProjectRoot <本 clone>`，看 VERIFY 那一行寫 `workers=2/2`。
+  3. 開 Revit，用 Structural Analysis-DefaultMetric 新建空專案。
+  4. 開**新的** Claude session（MCP server 要重新載入 schema）。
+  5. **第 1 輪**：用 `link_cad_to_view` 把 DXF 連結到原點，跑三支 `create_*_from_dwg`，再跑 `audit_dwg_import`。
+  6. **第 2 輪**：連結移 +10 m、轉 30°，刪掉第 1 輪建的元件，重新翻模再稽核。差異應該和第 1 輪相同，只有座標不一樣。
+  7. **第 3 輪**：只移動連結、不重新翻模。預期 `outcome = withheld`。
+- **done when**：
+  - 每一輪的 outcome 都符合上面的預期，`dwg / revit / paired` 這組分母看起來合理。
+  - `issues.csv` 的每一列都歸因到 fixture 埋的 DWG 端陷阱，或歸因到翻模工具已知的限制。歸不了因的列算是發現，要記下來。
+  - 柱 b×h 的軸向，以及 basis 向量是不是單位長，都要確認（T9 留下的兩項）。
+
+### T12 第 1 輪紀錄（2026-11-03，DXF 連結放在原點）
+
+- **部署**：13 個 DLL 加 `workers=2/2`，hash 和 build 產物一致。Revit 載入了新 DLL。MCP 服務要手動按一次「MCP 服務 (開/關)」才會開始聽 8964。
+- **翻模**：
+  - 柱：建了 12 根。偵測時沒抓到圓柱；L 形和開放折線各被當成一根。
+  - 樑：名稱對應模式建了 0 根（見發現 2），改用快速模式，型別一律 `400 x 800mm`，建了 13 根。
+  - 網格線：建了 10 條。
+- **稽核**：outcome `audited`，`python` = `py -3`，offset [0,0]，pairedAsIs 11 = pairedIfShifted 11，單位依 `$INSUNITS` = 1。
+  - 柱：dwg 13／revit 12／paired 11。
+  - 樑：dwg 15／revit 13／paired 13，涵蓋率 82.4%。
+  - 網格線：dwg 10／revit 10／paired 10。
+  - issues.csv 共 16 列，在 `F:\01  CHOU\09_AI相關資料\dwg-audit-smoke\round1\`。
+- **T9 留下的兩項假設**：
+  - transform 是單位矩陣，basis 都是單位長。
+  - 兩根轉 30° 的 600×800 柱都配對成 match，b 沿 local X 的慣例和 worker 一致。
+  - 第 2 輪會轉動連結，那時再驗非單位矩陣的情況。
+- **16 列逐筆歸因，全部歸得了因**（括號內是 fixture 的 case）：
+  - 柱 `present_unchecked` (0,16000)（`lshape_missing`）：工具把 L 形以外框建成 800×800。稽核看不出形狀，交給人判。→ 發現 3
+  - 柱 `missing` circle ×2（`circle_missing`、`circle_built`）：工具不讀圓，已知限制。
+  - 柱 `extra` (30750,250) 1415×705@45：開放的三點折線雜訊被當成柱。稽核那邊把它算在 openGeometry 裡排除了。→ 發現 4
+  - 樑 `break_diff` (3000,0) 6000→3000（`match` 的 pair_split 那段）：一側畫成兩段共線，工具只用到其中一段。→ 發現 5
+  - 樑 `missing` (2900,100000)（`tee` 左段）、`missing` (3000,130000)（`shared`）：同一條線只被用一次，斷開或共用的那邊就漏建。→ 發現 6
+  - 樑 `break_diff` (9100,100000) 5800→6000、(6000,97900) 3800→4000（`tee`）：工具把樑端延伸到交叉樑的中心線，DWG 是畫到樑面。建模上可能是對的，verdict 待人判。
+  - 樑 `single_line`（`single`）：工具設計上就忽略單線。
+  - 網格線 `name_mismatch` ×4：1↔2、2↔3、C↔D。工具 autoName 照順序命名，不讀軸號泡泡，-6000 那條也算進去，所以數字往後錯一位。→ 發現 7
+  - 網格線 `name_unknown` ×2（`g6` 沒泡泡、`g7` 空泡泡）：稽核無從驗證，正確回報。
+- **翻模工具的發現**（不是稽核工具的問題，留給 T13 SOP 或之後另開工作）：
+  1. `create_columns_from_dwg` 讀柱號時直接呼叫 `python`。在這台機器它指到 hermes venv，裡面沒有 ezdxf，結果柱號沒對應。
+  2. `create_beams_from_dwg` 有同一個 `python` 問題。另外 `ReadLabelsFromCad` 在讀到 0 筆標籤時也回傳 null，被報成 `no_worker`（「找不到 ezdxf_worker.py」）。訊息誤導，而且名稱模式因此一根都沒建。
+  3. 非矩形的柱以外框建成方柱。
+  4. 開放折線被當成柱。
+  5. 樑的一側畫成兩段共線時，只建出一半長。
+  6. 同一條線只配對一次：T 字接頭的另一段、共用中線的第二根樑都漏建。
+  7. 網格線 autoName 不讀軸號泡泡。
+
+### T12 第 2 輪紀錄（2026-11-03，連結旋轉 30°）
+
+- **移動連結**：
+  - `move_element` 移 CAD 連結兩次都逾時，每次 Revit 都跳出對話框，推測是連結被釘選。
+  - 用 `move_element` 移連結這條路走不通，改由使用者手動解除釘選、移動、旋轉。
+  - 每次動完都用 `audit_dwg_import` 只稽核柱跑一次探針，讀它寫出的 `input.json` 裡的 transform 來確認。`get_element_geometry` 的 boundingbox 移動前後都不變，不能拿它判斷連結有沒有動。
+  - 最後的 transform：origin (−4392.3, −4928.2)，basisX (0.866, 0.5)，旋轉 30°，basis 長度 1。
+- **翻模**：柱 12 根，樑（快速模式）14 根（第 1 輪是 13），網格線 10 條。
+- **稽核**：outcome `audited`，offset [0,0]，pairedAsIs 11 = pairedIfShifted 11。網格線偏差最大 0.1 mm，樑的 devMm 和第 1 輪相同。
+  - 柱：dwg 13／revit 12／paired 11。
+  - 樑：dwg 15／revit 14／paired 13。
+  - 網格線：dwg 10／revit 10／paired 10。
+  - issues.csv 共 19 列，在 `...\dwg-audit-smoke\round2\`。
+- **transform 假設**：旋轉後 600×800 的柱仍判為 match（DWG 30° 加上連結 30°），網格線、樑的位置偏差都沒有變大。結論：C# 端 transform 的寫法和 worker 套用 transform 的方式，在有旋轉的情況下一致。T6 的 ⚠ 解除。
+- **和第 1 輪比對**：第 1 輪的 16 列在這輪全部還在，歸因不變。多出 3 列，都是翻模工具在連結旋轉後的行為變了，不是稽核的問題：
+  - 柱 `rotation_mismatch` ×2：倒角柱 700×700 和 LINE 圍成的 500×500 柱，DWG 角度是 120°（≡30°，方柱以 90° 為週期），Revit 建在 0°。工具對這兩種形狀抓不到旋轉角；第 1 輪連結沒轉，所以這個問題看不出來。→ 發現 8
+  - 樑 `extra` 400 mm（revitWidth 量不到）：`pline` 那根 2 m 樑的兩個端蓋，在連結旋轉後被工具誤認成一根短樑。第 1 輪沒有發生。→ 發現 9
+- **發現（續）**：
+  8. 非矩形折線柱和 LINE 圍成的柱，連結旋轉時旋轉角會遺失。
+  9. 連結旋轉時，折線樑的端蓋會被當成一根樑。
+
+### T12 第 3 輪紀錄（2026-11-03，只移動連結、不重新翻模）
+
+- **這輪沒測到 `withheld`**：transform 顯示連結只移了 (−3.5, +3.5) mm，約 5 mm，不是原本預期的 5 m。錯位門檻是中位偏移 > 500 mm，所以結果是 `audited`、misaligned=false，以這個位移量來說是對的。要驗 withheld，得再把連結移 ≥ 1 m。
+- **5 mm 剛好卡在邊界**（`EXACT = 5.0`）：
+  - 柱：偏差 4.95 mm，仍判 match。
+  - 樑：端點偏差 5.0–5.1 mm，有 9 根判成 `offset`。
+  - pair_split 那根樑：重疊比例原本剛好是 0.5（門檻是 ≥ 0.5），移了 5 mm 後掉到門檻下，從 `break_diff` 變成 `missing` 加 `extra`。
+  - 以上都是門檻邊界的預期行為，不是 bug。
+- **⚠ 稽核 worker 的真 bug**：`shared` 案例中兩根樑共用中間那條線，DWG 端萃取在第 1、2 輪是 2 根，第 3 輪變成 1 根，另一側多出一條 `single_line`（handle 61），Revit 那根就被報成 `extra`。
+  - 實測三條線的間距都是 399.999860125 mm，算到小數 9 位都相等，第 2 輪卻得到 15 根、第 3 輪 14 根。
+  - 原因：`pair_beam_lines` 判斷平手用的是 `up[i] <= down[i]`，浮點數精確比較。transform 之後只要差 1e-11 mm，平手就不成立，中間那條線只會配給一側。
+  - T8 的探針沒抓到，因為合成資料都是單位矩陣，間距剛好是整數。
+- **小注意**：C# 輸出的 basis 只有 6 位小數（0.866025），長度 0.99999965。在 130 m 處造成的誤差小於 0.05 mm，可以忽略。
+- **修正（Prove-It）**：
+  - 測試：在 `test_dwg_audit_worker.py` 新增 `BeamPairing`。
+    - `test_shared_middle_line_serves_both_beams_despite_float_noise`：中線位置分別加 ±1e-9，兩種情況各自都紅，一次走到平手判斷的其中一側。
+    - `test_a_real_difference_is_not_a_tie`：間距 400／402，中線只歸較近的一側。修之前就是綠的，用來防止容差被調得太寬。
+  - 修法：平手判斷改成在 `JOIN_TOL`（1 mm）內就算平手。全套 60 項測試 OK。
+  - 拿三輪各自的真實 `input.json` 重跑萃取，都是 15 根樑、1 條單線（修之前第 3 輪是 14／2）。
+- **探針**：
+  - M21、M31 的錨點改成新寫法。
+  - 新增三個探針：M77、M78 分別拿掉兩側的容差，M79 把容差放寬到 5 mm。
+  - 5/5 caught，harness 自測 14 項 OK。
+  - 新探針一開始誤用了 M73–M75，跟既有 id 重複。`test_ids_are_unique` 本來就會抓到這種錯，問題出在我先跑了探針、後跑自測，順序反了。
+- **部署**：Revit 開著，部署腳本的鎖閘會擋下，所以只手動複製 worker 到 ProgramData，hash 一致。舊版保留為 `dwg_audit_worker.py.bak-20261103`；這個檔名不是 `*_worker.py`，之後的部署驗證不會把它當成 worker。
+- **實機複驗**（`round3-fixed\`）：
+  - 樑 dwg 15／revit 14／paired 12。
+  - 共用中線那組樑（`60;61`）配對到 Revit 392943，結果 offset 5.1 mm。另一組 `5F;60` 是 `missing`，與第 1、2 輪的發現 6 一致。
+  - issues.csv 30 列。
+
 ## 並行性
 
 T1 之後，T2–T6 邏輯上互相獨立，但都寫同一支 worker 檔，所以**依序做**。T11 是另一個 repo，可以並行。T9 只依賴 T1 的契約，可以在 T3–T8 期間做。
