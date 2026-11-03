@@ -41,11 +41,11 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
   - `load_csv(path)`：讀進來，遇到錯誤要報出行號。
   - `lookup_csv(rows, code, kind)`：先找完全相同的編號，找不到再套「其餘」，前綴最長者優先。
   - CLI：`py -3 size_table.py export <dxf> <layer> <csv> [--overwrite]`。
-- [ ] T2b：`ezdxf_worker.py` 加第 3 個參數 `size_table_csv`（選填）— done when：worker 測試通過，只給兩個參數時輸出和改之前逐 byte 相同（depends: T2）
+- [x] T2b：`ezdxf_worker.py` 加第 3 個參數 `size_table_csv`（選填）— done when：worker 測試通過，只給兩個參數時輸出和改之前逐 byte 相同（depends: T2）
   - 給了這個參數時：每筆標籤多 `code`、`size{w,d,source}` 兩個欄位，另外輸出 `ignored` 筆數。
   - CSV 有錯時，回 `error`，訊息裡要有行號。
 - [ ] T2c：新 MCP 工具 `export_dwg_size_table`（唯讀）— done when：build 0 errors、`npm run build` 通過、`gen-tools-index --check` 通過，verify-qaqc 的工具數為 241（depends: T2）
-  - C# handler：沿用 `PickCad`、`GetCadFilePath` 這兩段寫法；呼叫 `PythonWorker` 跑 `size_table.py export`。
+  - C# handler：沿用 `PickCad`、`GetCadFilePath` 這兩段寫法；呼叫 `PythonWorker` 跑 `size_table_worker.py export`。
   - 預設輸出到 `文件\RevitMCP\size-tables\<CAD 名>.csv`。
   - TS：放在 `dwg-audit-tools.ts` 或新模組；在 annotations 標為唯讀；分類 B；工具數從 240 改為 241。
 - [ ] T3：`MCP/Core/SharedParamHelper.cs` 加 `EnsureInstanceTextParam(doc, name, BuiltInCategory, group)` — done when：`dotnet build -c Release.R23` 0 errors（depends: —）
@@ -121,6 +121,18 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
 - **S1-03 本機驗收 AC4**：
   - CLI 匯出 `S1-03-size.csv`，63 列、20 條規則，unparsed 0。
   - 以 CSV 查和直接查表比對 97 個不同編號（AC1 的 13 個，加上三個標籤層上的所有編號），0 個不同。
+
+### T2b（2026-11-03）
+
+- **介面**：`ezdxf_worker.py <cad> <layer> [<csv> <column|beam>]`。只要有給 CSV，第 4 個參數就必填。
+  - 給了 CSV 時，標籤只留下編號，每筆多帶 `code`，以及 `size{w,d,source,line}` 或 null；另輸出 `ignored`。
+  - 以下情況回傳 error JSON，exit 1：CSV 有錯（訊息附行號）、檔案不存在、類別參數錯誤、找不到 `size_table` 模組。
+- **測試**：新增 `tests/python/test_ezdxf_worker.py`，共 9 項，以子程序方式執行。這是 ezdxf_worker 第一份測試。
+  - 先寫測試：7 項紅，只有兩參數的契約測試是綠的。實作後 8/8 綠；之後再加一項「worker 單獨部署、旁邊沒有 size_table」，9/9。
+- **兩參數相容性**：改動前先存下 6 個情境的 stdout bytes 和 exit code（合成圖層、空圖層、檔案不存在、S1-03 三個標籤層），改完逐 byte 比對，6/6 完全相同。
+- **mutation 探針**：9/9 抓到。第一輪有 3 個顯示 SKIP，原因是 worker 檔是 CRLF，跨行的錨點字串比對不到。探針改成支援 CRLF 後重跑，都抓到了。SKIP 不算抓到。
+- **`tests/python`**：131 項全過。
+- **部署缺口（已解，同日）**：`revit-build-deploy.ps1` 只複製 `*_worker.py`，`size_table.py` 不會被部署到 DLL 同層，Revit 端一給 CSV 就會失敗。使用者決定改名為 `size_table_worker.py`（`git mv`），部署腳本不必改。它本來就會被 T2c 當 CLI 執行，本身就是 worker。下次部署時 VERIFY 那行應該顯示 `workers=3/3`。本段以上的紀錄保留當時的檔名 `size_table.py`。
 
 ## 風險
 

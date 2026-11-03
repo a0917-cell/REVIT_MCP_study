@@ -2,6 +2,8 @@
 
 Input is the TEXT/MTEXT of one CAD layer as [{"text", "x", "y", "height"?}]. Pure Python, no ezdxf,
 so the rules are unit-tested without a drawing (tests/python/test_size_table.py).
+Named *_worker.py so the deploy step that ships workers next to RevitMCP.dll ships it too: the export
+tool runs it as a CLI and ezdxf_worker.py imports it.
 
 Table shape this reads (Taiwanese structural sheets):
     a header row "編號 | 尺寸" repeated once per half (one or more halves side by side);
@@ -324,7 +326,7 @@ def read_layer_texts(path, layer):
 
 def main(argv):
     import json
-    usage = "usage: size_table.py export <dxf|dwg> <layer> <csv> [--overwrite]"
+    usage = "usage: size_table_worker.py export <dxf|dwg> <layer> <csv> [--overwrite]"
     args = [a for a in argv[1:] if a != "--overwrite"]
     if len(args) != 4 or args[0] != "export":
         print(json.dumps({"success": False, "error": usage}))

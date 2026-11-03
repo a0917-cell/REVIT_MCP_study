@@ -1,6 +1,6 @@
-"""Tests for bridge/python/skills/size_table.py (structural size table parser, spec dwg-label-size).
+"""Tests for bridge/python/skills/size_table_worker.py (structural size table parser, spec dwg-label-size).
 
-Run (no ezdxf, no Revit needed):
+Run (the parser needs no ezdxf; the Cli cases do; no Revit needed):
     py -3 -m unittest discover -s tests/python -p test_size_table.py -v
 
 The fixture is synthetic. It copies the LAYOUT of the real drawing's table (two halves under one
@@ -21,7 +21,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "bridge", "python", "skills"))
 
-import size_table as S  # noqa: E402
+import size_table_worker as S  # noqa: E402
+
+SCRIPT = os.path.join(ROOT, "bridge", "python", "skills", "size_table_worker.py")
 
 ROW = 80.0
 TOP = 10000.0
@@ -363,7 +365,7 @@ class CsvLoad(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
-    """`size_table.py export <dxf> <layer> <csv>` end to end on a synthetic DXF."""
+    """`size_table_worker.py export <dxf> <layer> <csv>` end to end on a synthetic DXF."""
 
     def setUp(self):
         import ezdxf
@@ -381,8 +383,7 @@ class Cli(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def run_cli(self, *extra):
-        script = os.path.join(ROOT, "bridge", "python", "skills", "size_table.py")
-        p = subprocess.run([sys.executable, script, "export", self.dxf, "SIZE", self.csv] + list(extra),
+        p = subprocess.run([sys.executable, SCRIPT, "export", self.dxf, "SIZE", self.csv] + list(extra),
                            capture_output=True)
         return p.returncode, json.loads(p.stdout.decode("utf-8"))
 
@@ -405,8 +406,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.run_cli("--overwrite")[0], 0)
 
     def test_missing_layer_is_an_error(self):
-        script = os.path.join(ROOT, "bridge", "python", "skills", "size_table.py")
-        p = subprocess.run([sys.executable, script, "export", self.dxf, "NOPE", self.csv], capture_output=True)
+        p = subprocess.run([sys.executable, SCRIPT, "export", self.dxf, "NOPE", self.csv], capture_output=True)
         out = json.loads(p.stdout.decode("utf-8"))
         self.assertEqual(p.returncode, 1)
         self.assertIn("NOPE", out["error"])

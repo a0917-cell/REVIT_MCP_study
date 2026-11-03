@@ -16,7 +16,7 @@ T14 用真圖 S1-03 翻模時遇到兩個問題：
 **目標**
 
 - **G0 新工具 `export_dwg_size_table`**（唯讀，只寫外部檔）：
-  - 讀目前視圖中連結 CAD 的尺寸表圖層，用 `size_table.py`（T1）解析，輸出 CSV，並回報：規則數、`unparsed`、略過的區段、單位。
+  - 讀目前視圖中連結 CAD 的尺寸表圖層，用 `size_table_worker.py`（T1，原名 size_table.py，T2b 後改名以符合部署規則）解析，輸出 CSV，並回報：規則數、`unparsed`、略過的區段、單位。
   - 預設輸出到 `文件\RevitMCP\size-tables\<CAD 檔名>.csv`，不寫進專案的外參資料夾。
   - 檔案已經存在時，沒給 `overwrite=true` 就拒絕，避免蓋掉人工修改。
 - **G1 CSV 格式**（D6）：
