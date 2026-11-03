@@ -37,7 +37,7 @@
 - [x] T11：`.gemini/scripts/revit-build-deploy.ps1` 把 `bridge/python/skills/*_worker.py` 複製到 DLL 同層 — done when：部署後 ProgramData 的 `RevitMCP\` 底下有兩支 worker（depends: —，可和 T1–T10 並行；不同 repo，各自 commit）。**目前只在假 ProgramData 驗過**：Revit 開著，正式部署挪到 T12 開頭
 - [x] T12 前置：關掉 Revit，執行 `revit-build-deploy.ps1 -ProjectRoot <本 clone>`，確認 VERIFY 那一行寫著 `workers=2/2`。T9 的新 DLL 也是這一步才部署上去
 - [x] T12：實機冒煙（done-when 經使用者同意改為逐筆歸因，見「T12 執行步驟」）：新開一個空專案，連結合成 DXF，跑三支翻模工具，再跑 `audit_dwg_import` — done when：差異清單和 `EXPECTED` 對得上，並確認 T6 的 transform 假設（depends: T9–T11）⚠ 改完 TS schema 要**重啟 Claude session** 才會看到新工具；部署時一律帶 `-ProjectRoot`
-- [ ] T13：`domain/dwg-import-audit.md` SOP、`CODE_MAP.md` 新增一行、`verify-qaqc.ps1` 全綠 — done when：verify-qaqc 0 FAIL（depends: T10）
+- [x] T13：`domain/dwg-import-audit.md` SOP、`CODE_MAP.md` 新增一行、`verify-qaqc.ps1` 全綠 — done when：verify-qaqc 0 FAIL（depends: T10）
 - [ ] T14：實機 DWG 驗收（AC7）：使用者提供路徑，DWG 需要 ODA File Converter — done when：`issues.csv` 每一列都填了 `verdict`，並統計「工具錯」的筆數（depends: T12；blocked：DWG 路徑、ODA）⚠ ODA 是免費下載，但要先確認是否需要註冊或接受授權條款
 
 ## 紀錄
@@ -304,6 +304,34 @@
 - 稽核結果：outcome `withheld: CAD link looks misaligned`，exit 4，pairedAsIs 0、pairedIfShifted 11，warnings 給出偏移向量。`issues` 是空的，`issues.csv` 只有表頭、0 列。每一類的 summary 都寫著「N issue row(s) withheld」，並附 dwg／revit／paired 數量。
 - 網格線 paired 6：平行於位移方向的網格線，沿著自身方向滑動後仍然對得上。這是預期行為，而且只出現在被扣住、不輸出的 summary 裡。
 - **T12 完成**：四輪的 outcome 都符合預期，每一列 issue 都歸得了因，T6／T9 留下的 transform 和 b×h 假設也都驗證過。過程中找到 1 個稽核 bug，已修（3f764e6）；另找到 9 項翻模工具的發現，留給 T13 SOP。
+
+### T13 紀錄（2026-11-03）
+
+- **使用者的三項決定**：
+  - meetup 的 url、日期都清空。
+  - 發現寫進新 SOP，既有的柱、樑 SOP 加指標連過去。
+  - 上游 issue 等 T14 做完再決定。
+- **新增 `domain/dwg-import-audit.md`**，共 8 節：
+  1. 前置條件
+  2. 流程
+  3. outcome 判讀
+  4. 柱、樑、網格線的狀態字典
+  5. 門檻常數，以及 5 mm 邊界的說明
+  6. verdict 的四種判定
+  7. 翻模工具的 9 項已知限制
+  8. 稽核本身的限制
+- **既有 SOP**：`dwg-column-import.md` §6、`dwg-beam-import.md` §3.3.1 各補一段已知限制，並在 related 加上新 SOP。
+- **註冊**：
+  - `CLAUDE.md` 觸發表加一列。
+  - 檔案表的 `ezdxf_worker.py` 列修正過期說法：原本寫「install-addon 部署到 %APPDATA%」，改為寫出 worker 的查找順序；另外新增 `dwg_audit_worker.py` 一列。
+  - `CODE_MAP.md` 加一行。
+  - `domain-index.html` 加一張卡。
+- **domain 數 94→95**：verify-qaqc 7-2 回報 28 行。用 scratchpad 的 `bump_domain_count.py`，只改 qaqc 回報的那幾行，`README.md:17` 原本寫 90 也一併改正。`gen-skills-index.py` 裡寫死的 3 處同步改，再重新產生 `skills-index.html`。
+- **meetup**：`MEETUP_SIGNUP` 的 url、eventDate 改成空字串。
+- **驗證**：
+  - verify-qaqc：80 PASS／0 FAIL／4 WARN。WARN 和 SKIP 都是開工前就有的；部署類 SKIP 是因為 qaqc 查的是 Roaming 路徑。
+  - `gen-skills-index --check`、`gen-tools-index --check` 都 OK。
+  - 瀏覽器 pane 無法對本機檔案執行檢查，卡片渲染沒有實際目視，只靠 qaqc 的 domain-index 涵蓋檢查。
 
 ## 並行性
 

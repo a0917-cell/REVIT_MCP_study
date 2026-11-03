@@ -8,6 +8,7 @@ metadata:
   related:
     - dwg-column-import.md
     - tool-capability-boundary.md
+    - dwg-import-audit.md
   referenced_by:
     - dwg-beam-import
   tags: [DWG, DXF, CAD, ImportInstance, 結構樑, 樑翻模, 名稱對應, 快速模式, create_beams_from_dwg, Revit]
@@ -116,6 +117,13 @@ if (zOffsetParam != null) zOffsetParam.Set(0.0); // 強制歸零
 
 優點：避免轉角處標籤被正交樑誤搶、提升非正交配對精準度、兩波邏輯解耦。
 `IsUsed` 狀態由 C# 維護（HashSet），Python worker 無狀態不動。
+
+### 3.3.1 已知限制（2026-11-03，`audit_dwg_import` 實機冒煙）
+建完樑後可以用 `audit_dwg_import` 回頭比對，詳見 `dwg-import-audit.md` 第 7 節。和樑有關的：
+- **名稱對應模式讀標籤時直接呼叫 `python`**：若 PATH 上的 `python` 沒裝 ezdxf，worker 會失敗，讀到 0 筆標籤。工具卻回報 `labelReadStatus=no_worker`（「找不到 ezdxf_worker.py」），而且**一根都不建**。看到這個訊息，先確認 `python -c "import ezdxf"` 能不能跑，不要只去找 worker 檔案。
+- **一側畫成兩段共線時**，只會建出其中一段的長度。
+- **每條線只配對一次**：T 字接頭斷開的另一段、共用中線的第二根樑都會漏建。
+- **連結旋轉時**，折線樑的兩個端蓋會被誤認成一根短樑。
 
 ### 3.4 DWG 與 ODA File Converter
 因為 Python 的 `ezdxf` 原生只支援 DXF 格式，若圖紙為 DWG 格式，底層工具 (`ezdxf_worker.py`) 會自動呼叫 `ODAFileConverter.exe` 進行背景轉檔再讀取文字。因此不論 DWG 或 DWF/DXF，只要安裝了 ODA 即可無縫支援「名稱對應模式」。

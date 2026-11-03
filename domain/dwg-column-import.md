@@ -11,6 +11,7 @@ metadata:
   related:
     - ifc-structural-sync.md
     - tool-capability-boundary.md
+    - dwg-import-audit.md
   referenced_by:
     - dwg-column-import
   tags: [DWG, DXF, CAD, ImportInstance, 結構柱, 建築柱, 批次建模, 柱號對應, 單位偵測, create_level, Revit]
@@ -194,6 +195,11 @@ flowchart TD
 - **案例 1（2026-06-09，FL1）**：13 頂點倒角 polyline，`preview` 識別 30 根，`create` **30/30 成功**、自動選「混凝土柱-矩形」族（模式 A）。
 - **案例 2（2026-06-16，2FL 汀洲路）**：DXF `$INSUNITS=0`（實為 cm），柱輪廓 `S-COLS-CONC`、柱號 `S-COLS-LABL`（`C3a(100×60)`），族群 `2_RC柱-矩形`。自動偵測單位 cm，前綴比對 `C3a_100 x 60`，**12/12 成功、unmatchedLabels 空**（模式 C）。
 - **案例 3（2026-06-18，回溯驗證）**：合成 mm 檔與 `$INSUNITS=0` cm 檔各跑模式 C，`matchDebug` 兩者 `dist=0`（mm raw=12000、cm raw=1200 都收斂同位置），證單位自動偵測；happy path 建出 C1~C5 六根、`unmatchedLabels` 空。
+- **稽核發現（2026-11-03，`audit_dwg_import` 實機冒煙）**：建完柱後可以用 `audit_dwg_import` 回頭比對，詳見 `dwg-import-audit.md` 第 7 節。和柱有關的：
+  - 模式 C 讀柱號時直接呼叫 `python`。PATH 上的 `python` 沒裝 ezdxf，柱號就不會對應，回傳 `labelReadStatus=error`，柱照樣建出來。
+  - L 形等非矩形柱會以外框建成方柱，而不是略過。
+  - 不封閉的折線也會被當成柱。
+  - 連結旋轉時，倒角柱和用 LINE 圍成的柱會遺失旋轉角。
 
 ## 6.5 互補概念：連結後版本稽核（來源 issue #62，@EricKuo123）
 
