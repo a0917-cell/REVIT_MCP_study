@@ -104,7 +104,7 @@ namespace RevitMCP.Core
             if (worker == null)
                 throw new Exception($"找不到 {WorkerName}（DLL 同層、repo 的 bridge/python/skills、%APPDATA%\\RevitMCP 都沒有）");
 
-            var run = RunWorker(worker, inputPath);
+            var run = PythonWorker.Run(worker, $"\"{inputPath}\"", WorkerTimeoutMs);
             JObject result;
             try { result = JObject.Parse(run.Stdout); }
             catch (Exception)
@@ -353,61 +353,6 @@ namespace RevitMCP.Core
             candidate = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "RevitMCP", WorkerName);
             return File.Exists(candidate) ? candidate : null;
-        }
-
-        class WorkerRun { public string Python; public int ExitCode; public string Stdout; public string Stderr; }
-
-        // 直譯器順序 REVITMCP_PYTHON → py -3 → python（2026-10-30 定案）。PATH 上的 python 在這台是
-        // 沒有 ezdxf 的 venv，所以排最後。只在「啟動不了」時換下一個；啟動了但缺 ezdxf 由 worker 回報，不換。
-        static WorkerRun RunWorker(string worker, string inputPath)
-        {
-            var tries = new List<(string exe, string pre)>();
-            string env = Environment.GetEnvironmentVariable("REVITMCP_PYTHON");
-            if (!string.IsNullOrWhiteSpace(env)) tries.Add((env.Trim().Trim('"'), ""));
-            tries.Add(("py", "-3 "));
-            tries.Add(("python", ""));
-
-            var notFound = new List<string>();
-            foreach (var (exe, pre) in tries)
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = exe,
-                    Arguments = $"{pre}\"{worker}\" \"{inputPath}\"",
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8,
-                    CreateNoWindow = true
-                };
-                Process proc;
-                try { proc = Process.Start(psi); }
-                catch (Win32Exception) { notFound.Add(exe); continue; }
-                if (proc == null) { notFound.Add(exe); continue; }
-
-                using (proc)
-                {
-                    // 兩條管線都要非同步讀，否則 stderr 寫滿緩衝區時 worker 會卡住
-                    var err = proc.StandardError.ReadToEndAsync();
-                    var outp = proc.StandardOutput.ReadToEndAsync();
-                    if (!proc.WaitForExit(WorkerTimeoutMs))
-                    {
-                        try { proc.Kill(); } catch { }
-                        throw new Exception($"worker 超過 {WorkerTimeoutMs / 1000} 秒未結束（{exe}），已終止");
-                    }
-                    proc.WaitForExit();
-                    return new WorkerRun
-                    {
-                        Python = (exe + " " + pre).Trim(),
-                        ExitCode = proc.ExitCode,
-                        Stdout = outp.Result,
-                        Stderr = err.Result
-                    };
-                }
-            }
-            throw new Exception("找不到可用的 Python（試過 " + string.Join("、", notFound) +
-                                "）。請安裝 Python 3 與 ezdxf：py -3 -m pip install ezdxf，或設定 REVITMCP_PYTHON");
         }
 
         // ────────────────────────────────────────────────

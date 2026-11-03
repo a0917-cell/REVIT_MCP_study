@@ -15,6 +15,7 @@ namespace RevitMCP.Core
         const double FtMm = 304.8;
         const double MmFt = 1.0 / 304.8;
         const double Tol = 5.0;
+        const int LabelTimeoutMs = 120000;   // DWG 要先經 ODA 轉檔，大圖超過 20 秒
 
         public class BeamData
         {
@@ -173,7 +174,7 @@ namespace RevitMCP.Core
                     labelsY = string.IsNullOrEmpty(textLayerNameY) ? null : ReadLabelsFromCad(doc, vp, textLayerNameY, beams.Select(b => b.Center).ToList());
                     labelStatus = (labelsX != null || labelsY != null) ? "ok" : "no_worker";
                     if (labelsX == null && labelsY == null)
-                        labelWarning = "找不到 ezdxf_worker.py 或無法取得 CAD 檔案路徑";
+                        labelWarning = "找不到 ezdxf_worker.py，或視圖內沒有能取得原始檔路徑的連結 CAD";
                     
                     if (labelsX != null) labelsX = FilterLabels(labelsX, beams.Where(b => b.IsXAligned).Select(b => b.Center).ToList());
                     if (labelsY != null) labelsY = FilterLabels(labelsY, beams.Where(b => b.IsYAligned).Select(b => b.Center).ToList());
@@ -571,36 +572,27 @@ namespace RevitMCP.Core
 
             double[] trialScales = { 1.0 / 304.8, 1.0 / 30.48, 1.0 / 0.3048, 1.0 / 25.4, 1.0 };
             var allLabels = new List<LabelData>();
+            int cadsRead = 0;
 
             foreach (var cad in cads)
             {
                 string filePath = GetCadFilePath(doc, cad);
                 if (filePath == null) continue;
 
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "python",
-                    Arguments = $"\"{workerPath}\" \"{filePath}\" \"{textLayerName}\"",
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
-
-                string output;
-                using (var proc = Process.Start(psi))
-                {
-                    output = proc.StandardOutput.ReadToEnd();
-                    proc.WaitForExit(20000);
-                }
-
-                if (string.IsNullOrWhiteSpace(output)) continue;
+                var run = PythonWorker.Run(workerPath, $"\"{filePath}\" \"{textLayerName}\"", LabelTimeoutMs);
+                string output = run.Stdout;
+                if (string.IsNullOrWhiteSpace(output))
+                    throw new Exception($"ezdxf_worker.py 無回應（{run.Python}，exit {run.ExitCode}）：" + run.Stderr.Trim());
 
                 var json = JObject.Parse(output);
                 string errorType = json["error_type"]?.Value<string>();
                 if (errorType == "no_oda")
                     throw new Exception("NO_ODA:" + json["error"]?.Value<string>());
-                if (json["error"] != null) continue; // 此 CAD 無此圖層，跳過
+                // 圖層沒有文字時 worker 回 success + 空 data，不是 error；error 一律是真的失敗（缺 ezdxf、
+                // 檔案解析失敗）。原本在這裡 continue，缺 ezdxf 就被報成「找不到 ezdxf_worker.py」（T12 發現 2）
+                if (json["error"] != null)
+                    throw new Exception(json["error"].Value<string>() + $"（{run.Python}）");
+                cadsRead++;
 
                 var rawItems = new List<(string text, double rx, double ry)>();
                 foreach (JObject item in json["data"] as JArray ?? new JArray())
@@ -633,7 +625,8 @@ namespace RevitMCP.Core
                 }
             }
 
-            return allLabels.Count > 0 ? allLabels : null;
+            // null 只代表「沒有讀到任何 CAD」；讀到了但 0 筆標籤回傳空清單，狀態才不會被報成 no_worker
+            return cadsRead > 0 ? allLabels : null;
         }
 
         static string NormalizeX(string s)

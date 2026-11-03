@@ -22,6 +22,7 @@ namespace RevitMCP.Core
         const double FtMm = 304.8;
         const double MmFt = 1.0 / 304.8;
         const double Tol = 5.0;
+        const int LabelTimeoutMs = 120000;   // DWG 要先經 ODA 轉檔，大圖超過 20 秒
 
         // ────────────────────────────────────────────────
         // 入口：取得圖層清單
@@ -739,25 +740,11 @@ namespace RevitMCP.Core
 
             var cad = targetCad;
 
-            var psi = new ProcessStartInfo
-            {
-                FileName = "python",
-                Arguments = $"\"{workerPath}\" \"{filePath}\" \"{textLayerName}\"",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-
-            string output;
-            using (var proc = Process.Start(psi))
-            {
-                output = proc.StandardOutput.ReadToEnd();
-                proc.WaitForExit(20000);
-            }
+            var run = PythonWorker.Run(workerPath, $"\"{filePath}\" \"{textLayerName}\"", LabelTimeoutMs);
+            string output = run.Stdout;
 
             if (string.IsNullOrWhiteSpace(output))
-                throw new Exception("ezdxf_worker.py 無回應（python 未安裝或路徑不正確）");
+                throw new Exception($"ezdxf_worker.py 無回應（{run.Python}，exit {run.ExitCode}）：" + run.Stderr.Trim());
 
             var json = JObject.Parse(output);
             string errorType = json["error_type"]?.Value<string>();
