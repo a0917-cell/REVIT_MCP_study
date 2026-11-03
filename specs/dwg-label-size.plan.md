@@ -65,7 +65,7 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
   - 寫入「梁號」。
   - 處理順序依 D1、D2、D3。
   - 斜樑的第二波一併處理。
-- [ ] T6：兩支工具的 TS schema 加 `sizeTableCsv` 和說明 — done when：`npm run build` 與 `gen-tools-index.py --check` 都通過（depends: —）
+- [x] T6：兩支工具的 TS schema 加 `sizeTableCsv` 和說明 — done when：`npm run build` 與 `gen-tools-index.py --check` 都通過（depends: —）
 - [ ] T7：部署並在 S1-03 實機驗收 — done when：AC6、AC7、AC8 都通過（depends: T2c、T4、T5、T6）
   - 步驟依序是：匯出 CSV → 使用者補上 WG3 → 翻模 → 稽核。
   - 用空白結構樣板。
@@ -212,6 +212,17 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
   - R22–R26 都 build 成功，0 errors。
   - 逐行看過刪掉的程式碼，每一行都有等價的替代，沒給 CSV 時行為和原本相同。
   - 這段 C# 沒有自動測試，留到 T7 實機驗證。
+
+### T6（2026-11-03）
+
+- **schema**：`dwg-column-tools.ts`、`dwg-beam-tools.ts` 都加上 `sizeTableCsv`。
+  - 工具說明在第一句之後補一段「尺寸表模式」。第一句沒動，所以自動產生的工具標題不變。
+  - 參數說明寫進四件事：要搭配哪些參數、配對半徑、6 mm 容差、四份清單。
+- **驗證**：
+  - `npm run build` exit 0，build 產物 `dwg-column-tools.js:72`、`dwg-beam-tools.js:74` 都有 `sizeTableCsv`。
+  - 改完後 `gen-tools-index --check` 先紅，頁面描述過期；重新產生後轉綠。
+  - verify-qaqc：80 PASS／0 FAIL。
+- **下一步 T7**：重新部署，部署前要先關 Revit；重開 Claude session，讓新的 schema 生效。
 
 ## 風險
 

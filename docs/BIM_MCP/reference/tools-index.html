@@ -528,7 +528,8 @@
         <div class="tool-desc">從 CAD 指定圖層建立 Revit 結構樑（必須搭配文字標注圖層）。
 重要：建議按類型分批執行（先大樑、再次樑、再地樑），
 每批只處理一個線條圖層與對應的文字圖層。
-使用 beamRole 參數標示目前處理的批次。</div>
+使用 beamRole 參數標示目前處理的批次。
+給 sizeTableCsv 時為「尺寸表模式」：樑寬深照人審過的尺寸表 CSV（先用 export_dwg_size_table 匯出），樑號寫進實例參數「梁號」（不存在時自動建立），並回報查表未命中、編號不確定、表圖不一致、無標籤清單。</div>
       </div>
     </div>
     <div class="tool-card" id="create_column" data-tool="create_column" data-search-item data-effect="write" data-search-in="B">
@@ -548,7 +549,7 @@
         <div class="tool-module">dwg-column-tools</div>
       </div>
       <div>
-        <div class="tool-desc">從 CAD 指定圖層自動建立 Revit 結構柱或建築柱。會自動：辨識矩形輪廓、建立對應尺寸的族群類型、設定底頂樓層、套用旋轉角度。若指定 familyName，會從該族群的現有類型中依尺寸比對，直接使用原有柱名稱（如 C1、C2）；未指定時自動挑選最適族群並按尺寸建立新類型。執行前建議先呼叫 preview_dwg_columns 確認識別結果。此操作會修改 Revit 模型，無法自動復原，請謹慎使用。</div>
+        <div class="tool-desc">從 CAD 指定圖層自動建立 Revit 結構柱或建築柱。會自動：辨識矩形輪廓、建立對應尺寸的族群類型、設定底頂樓層、套用旋轉角度。若指定 familyName，會從該族群的現有類型中依尺寸比對，直接使用原有柱名稱（如 C1、C2）；未指定時自動挑選最適族群並按尺寸建立新類型。執行前建議先呼叫 preview_dwg_columns 確認識別結果。給 sizeTableCsv 時為「尺寸表模式」：柱尺寸照人審過的尺寸表 CSV（先用 export_dwg_size_table 匯出），柱號寫進實例參數「柱號」（不存在時自動建立），並回報查表未命中、編號不確定、表圖不一致、無標籤清單。此操作會修改 Revit 模型，無法自動復原，請謹慎使用。</div>
       </div>
     </div>
     <div class="tool-card" id="create_corridor_dimension" data-tool="create_corridor_dimension" data-search-item data-effect="write" data-search-in="B">
