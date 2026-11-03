@@ -1050,7 +1050,8 @@ namespace RevitMCP.Core
             return null;
         }
 
-        static FamilySymbol GetOrCreate(Document doc, FamilySymbol bs, double wMm, double dMm, string wp, string dp)
+        // internal：樑的尺寸表模式（DwgBeamExecutor）用同一套「依寬深找型別、找不到就複製」
+        internal static FamilySymbol GetOrCreate(Document doc, FamilySymbol bs, double wMm, double dMm, string wp, string dp)
         {
             double wF = wMm * MmFt, dF = dMm * MmFt, t = Tol * MmFt;
             var ids = bs.Family.GetFamilySymbolIds();

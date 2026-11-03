@@ -59,7 +59,7 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
   - 表上的尺寸和 DWG 輪廓差超過 6 mm，列進清單。
   - 再呼叫 `GetOrCreate` 取得型別，最後寫入「柱號」。
   - 處理順序依 D1、D2。
-- [ ] T5：樑：`sizeTableCsv` — done when：build 0 errors，回傳欄位比照 T4，另加 `noLabel`（depends: T2b、T3）
+- [x] T5：樑：`sizeTableCsv` — done when：build 0 errors，回傳欄位比照 T4，另加 `noLabel`（depends: T2b、T3）
   - 新增樑專用的 `GetOrCreate`，參數名稱用 `DetectParams` 找出的 b、h。
   - 有給 `sizeTableCsv` 時，就不走 `MatchSymbolByLabel`。
   - 寫入「梁號」。
@@ -187,6 +187,31 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
 - **沒給 `sizeTableCsv` 時**：舊路徑只多了一個傳 null 的參數和加寬的 tuple，worker 仍用兩個參數呼叫；這個介面 T2b 已經驗證過輸出逐 byte 相同。
 - **驗證**：R22–R26 五個 config 都 build 成功，0 errors。這段 C# 沒有自動測試，方向判定和清單內容要到 T7 用 S1-03 實機驗。
 - **順手發現（本計畫不處理）**：`MakeRect` 裡有 `if (Math.Abs(wMm - dMm) < Tol) rot = 0;`，正方形柱的旋轉角會被直接丟掉。這就是 T12 發現 8 的根因。
+
+### T5（2026-11-03）
+
+- **`DwgBeamExecutor` 新增尺寸表模式**，有給 `sizeTableCsv` 時啟用：
+  - 不能和 `typeName` 一起給；必須至少給一個樑號文字圖層；CSV 檔必須存在。
+  - 族群要能偵測到寬、深參數。深度預設值取 `baseSym` 的 h，供 D1／D3 使用。
+  - 讀標籤失敗、讀到 null、X／Y 兩邊加起來 0 個編號，都直接報錯，不建任何樑。
+- **「梁號」參數**：Transaction 一開始就呼叫 `EnsureInstanceTextParam(..., OST_StructuralFraming)`。
+- **兩波配對**：
+  - 第一波正交樑：在同方向的標籤清單裡，取 2500 mm 內最近的。
+  - 第二波斜樑：取點到線段距離小於「樑寬一半 + 500 mm」的標籤，和名稱對應模式相同。
+  - 先把 X、Y 兩份清單**依座標去重**。X、Y 指定同一個文字圖層時（S1-03 就是這樣），同一筆標籤會出現兩次；不去重的話，每根斜樑都會被誤列「編號不確定」。
+  - 被選到的標籤記入 `usedLabelKeys`，不重複使用。
+- **`SymFromSizeTable`**：
+  - 沒有標籤：列入 `noLabel`，寬度用雙線量到的值，深度用預設值（D3）。
+  - 查表沒命中：列入 `tableMiss`，同樣用幾何寬度加預設深度（D1）。
+  - 有標籤時，第二近的距離不到最近的 2 倍，列入 `labelAmbiguous`（D2）。
+  - 表上的寬度與雙線寬度差超過 6 mm，列入 `tableDrawingMismatch`。
+  - 型別一律照表上的寬×深，透過 `DwgColumnExecutor.GetOrCreate` 取得（該方法改為 `internal`），再用 `SetText` 寫入「梁號」。
+- **連帶修改**：`PlaceBeamInstance` 改為回傳 `FamilyInstance`，原本的呼叫端不受影響。
+- **回傳欄位**：`mode`、`numberParam`、`defaultDepthMm`、`numbersWritten`、`sizeTable`，以及四份清單。
+- **驗證**：
+  - R22–R26 都 build 成功，0 errors。
+  - 逐行看過刪掉的程式碼，每一行都有等價的替代，沒給 CSV 時行為和原本相同。
+  - 這段 C# 沒有自動測試，留到 T7 實機驗證。
 
 ## 風險
 
