@@ -49,7 +49,7 @@ MUTANTS = [
      "if False:\n            continue\n        ud.add(i)\n        ur.add(j)\n        c, r = dwg[i], rv[j]\n        st = "),
     ("M41 grid one-to-one", "if i in ud or j in ur:\n            continue\n        ud.add(i)\n        ur.add(j)\n        c, r = dwg[i], rv[j]\n        name",
      "if False:\n            continue\n        ud.add(i)\n        ur.add(j)\n        c, r = dwg[i], rv[j]\n        name"),
-    ("M31 shared-line tie", "if up[c[0]] <= down[c[0]] and", "if up[c[0]] < down[c[0]] and"),
+    ("M31 shared-line tie", "if up[c[0]] <= down[c[0]] + JOIN_TOL and", "if up[c[0]] < down[c[0]] and"),
     ("M13 schema check", 'if payload.get("schema") != SCHEMA:', "if False:"),
     ("M14 no layer-0 inheritance", 'lyr = parent_layer if (parent_layer is not None and own == "0") else own',
      "lyr = own"),
@@ -62,7 +62,8 @@ MUTANTS = [
     ("M19 block handle reuse", 'h = e.dxf.handle if parent_handle is None else "%s/%d" % (parent_handle, i)',
      'h = e.dxf.handle if parent_handle is None else parent_handle'),
     ("M20 end-cap guard", "if ov1 - ov0 < max(MIN_OVERLAP, sep):", "if ov1 - ov0 < MIN_OVERLAP:"),
-    ("M21 mutual sides", "pairs = [c for c in cand if up[c[0]] <= down[c[0]] and down[c[1]] <= up[c[1]]]",
+    ("M21 mutual sides",
+     "pairs = [c for c in cand if up[c[0]] <= down[c[0]] + JOIN_TOL and down[c[1]] <= up[c[1]] + JOIN_TOL]",
      "pairs = list(cand)"),
     ("M22 adjacency", "            if not blocked:\n                cand.append", "            if True:\n                cand.append"),
     ("M23 single threshold", "if l[2] - l[1] >= SINGLE_MIN:", "if False:"),
@@ -120,6 +121,10 @@ MUTANTS = [
     ("M71 no dir no sheet", 'if payload.get("outputDir") else None', "if True else None"),
     ("M72 identity first", 'CSV_FIELDS = ["kind", "status",', 'CSV_FIELDS = ["status", "kind",'),
     ("M29 beam zero guard", "        if k[\"counts\"][\"dwg\"] == 0:", "        if False:"),
+    # T12 round 3: the shared-line tie is within JOIN_TOL, each side of the test on its own
+    ("M77 exact tie, lower line", "up[c[0]] <= down[c[0]] + JOIN_TOL and", "up[c[0]] <= down[c[0]] and"),
+    ("M78 exact tie, upper line", "and down[c[1]] <= up[c[1]] + JOIN_TOL]", "and down[c[1]] <= up[c[1]]]"),
+    ("M79 tie too wide", "+ JOIN_TOL and down[c[1]] <= up[c[1]] + JOIN_TOL]", "+ 5.0 and down[c[1]] <= up[c[1]] + 5.0]"),
 ]
 
 

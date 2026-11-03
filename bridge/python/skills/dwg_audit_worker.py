@@ -413,6 +413,8 @@ def pair_beam_lines(lines):
     is (both sides on a tie, so the shared middle line of two touching beams serves both); a pair
     is kept only when both lines face each other. That stops the facing lines of two neighbouring
     beams from pairing into a phantom beam the width of the gap.
+    A tie is within JOIN_TOL, not exact: a rotated link transform leaves the two gaps 400 +- 1e-11,
+    and an exact test then dropped one of the two touching beams (T12 round 3).
     Known limit: a centreline drawn on the beam layer is geometrically the same as the shared
     middle line of two touching beams, so it splits the beam in two. Telling them apart needs the
     linetype, which is not read yet.
@@ -440,7 +442,7 @@ def pair_beam_lines(lines):
     for i, j, sep, _, _ in cand:
         up[i] = min(up[i], sep)
         down[j] = min(down[j], sep)
-    pairs = [c for c in cand if up[c[0]] <= down[c[0]] and down[c[1]] <= up[c[1]]]
+    pairs = [c for c in cand if up[c[0]] <= down[c[0]] + JOIN_TOL and down[c[1]] <= up[c[1]] + JOIN_TOL]
     used = set(i for c in pairs for i in c[:2])
     return pairs, used
 

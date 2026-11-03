@@ -579,5 +579,26 @@ class Geometry(unittest.TestCase):
         self.assertEqual(W.column_shape_status(sq, {"b": 700, "h": 700, "rotationDeg": 45}), "rotation_mismatch")
 
 
+class BeamPairing(unittest.TestCase):
+    # lines are [offset across the direction, start, end, handles]
+    @staticmethod
+    def lines(*cs):
+        return [[c, 0.0, 6000.0, [str(k)]] for k, c in enumerate(cs)]
+
+    def test_shared_middle_line_serves_both_beams_despite_float_noise(self):
+        # T12 round 3: after a rotated link transform the two gaps came out 400 +- 1e-11, and an
+        # exact tie test handed the middle line to one side only, so one of the two beams vanished.
+        for eps in (1e-9, -1e-9):
+            with self.subTest(eps=eps):
+                pairs, used = W.pair_beam_lines(self.lines(0.0, 400.0 + eps, 800.0))
+                self.assertEqual(sorted((i, j) for i, j, *_ in pairs), [(0, 1), (1, 2)])
+                self.assertEqual(used, {0, 1, 2})
+
+    def test_a_real_difference_is_not_a_tie(self):
+        # gaps 400 and 402: the middle line belongs to the nearer side only
+        pairs, _ = W.pair_beam_lines(self.lines(0.0, 400.0, 802.0))
+        self.assertEqual([(i, j) for i, j, *_ in pairs], [(0, 1)])
+
+
 if __name__ == "__main__":
     unittest.main()
