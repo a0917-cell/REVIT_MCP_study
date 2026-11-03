@@ -1,6 +1,8 @@
 # Plan：dwg-label-size
 
-Spec：`specs/dwg-label-size.md`（決定 D1–D4）。2026-11-03。
+Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
+
+**修訂（2026-11-03）**：使用者提出改走「先把尺寸表轉成 CSV、人審過，再翻模」，對應 spec 的 D5–D8。T2 改為匯出、讀取 CSV，另新增 T2b、T2c；翻模工具的參數由 `sizeTableLayer` 改成 `sizeTableCsv`。T1 的解析器照舊使用。
 
 ## 讀過的程式
 
@@ -22,7 +24,7 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D4）。2026-11-03。
 
 ## 任務
 
-- [ ] T1：`bridge/python/skills/size_table.py` — done when：AC1、AC2 在合成表上通過（depends: —）
+- [x] T1：`bridge/python/skills/size_table.py` — done when：AC1、AC2 在合成表上通過（depends: —）
   - `parse_table(texts)`：
     - 依 y 把文字分成列；
     - 找到「編號／尺寸」表頭後切成左右兩半；
@@ -33,41 +35,76 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D4）。2026-11-03。
   - `lookup(code, kind)`：優先序依序是完全相符、清單／範圍、其餘。
   - `is_code(text)`：判斷文字是不是編號。
   - 測試檔 `tests/python/test_size_table.py`，兩種結果都要測：查得到、查不到，以及被濾掉的文字。
-- [ ] T2：`ezdxf_worker.py` 加第 3 個參數 `size_table_layer`（選填）— done when：worker 測試通過，而且兩個參數的呼叫輸出和改之前逐 byte 相同（depends: T1）
-  - 給了這個參數時：
-    - 每筆標籤多 `code`、`size{w,d,source}` 兩個欄位；
-    - 輸出多 `ignored` 筆數，以及 `table`（解析出來的規則和沒解析成功的列）。
+- [ ] T2：`size_table.py` 新增 CSV 的匯出與讀取 — done when：spec AC2、AC3 的單元測試全部通過，S1-03 本機跑 AC4 也通過（depends: T1）
+  - `to_csv_rows(table)`：每個編號一列，`~` 範圍展開；「其餘」各自保留成一列。
+  - `write_csv(table, path, overwrite)`：用 UTF-8 BOM 寫出。檔案已存在而 `overwrite` 沒給時拒絕寫入。
+  - `load_csv(path)`：讀進來，遇到錯誤要報出行號。
+  - `lookup_csv(rows, code, kind)`：先找完全相同的編號，找不到再套「其餘」，前綴最長者優先。
+  - CLI：`py -3 size_table.py export <dxf> <layer> <csv> [--overwrite]`。
+- [ ] T2b：`ezdxf_worker.py` 加第 3 個參數 `size_table_csv`（選填）— done when：worker 測試通過，只給兩個參數時輸出和改之前逐 byte 相同（depends: T2）
+  - 給了這個參數時：每筆標籤多 `code`、`size{w,d,source}` 兩個欄位，另外輸出 `ignored` 筆數。
+  - CSV 有錯時，回 `error`，訊息裡要有行號。
+- [ ] T2c：新 MCP 工具 `export_dwg_size_table`（唯讀）— done when：build 0 errors、`npm run build` 通過、`gen-tools-index --check` 通過，verify-qaqc 的工具數為 241（depends: T2）
+  - C# handler：沿用 `PickCad`、`GetCadFilePath` 這兩段寫法；呼叫 `PythonWorker` 跑 `size_table.py export`。
+  - 預設輸出到 `文件\RevitMCP\size-tables\<CAD 名>.csv`。
+  - TS：放在 `dwg-audit-tools.ts` 或新模組；在 annotations 標為唯讀；分類 B；工具數從 240 改為 241。
 - [ ] T3：`MCP/Core/SharedParamHelper.cs` 加 `EnsureInstanceTextParam(doc, name, BuiltInCategory, group)` — done when：`dotnet build -c Release.R23` 0 errors（depends: —）
   - 共用參數檔：`文件\RevitMCP\RevitMCP_SharedParams.txt`，可重複使用。
   - 用 try/finally，結束時一定還原使用者原本的 `SharedParametersFilename`。
   - 參數已經存在時直接回傳；但如果它不是文字型別或不是實例參數，要報錯。
   - ⚠ 參數會永久留在專案裡。要回退得在 Revit 手動刪參數，而且不會影響已經寫入的其他參數。
-- [ ] T4：柱：`sizeTableLayer` — done when：build 0 errors，回傳多出 `sizeTable`、`tableMiss`、`labelAmbiguous`、`tableDrawingMismatch`、`柱號Written` 等欄位（depends: T2、T3）
+- [ ] T4：柱：`sizeTableCsv` — done when：build 0 errors，回傳多出 `sizeTable`、`tableMiss`、`labelAmbiguous`、`tableDrawingMismatch`、`柱號Written` 等欄位（depends: T2b、T3）
   - 標籤配對到柱。
   - 尺寸從表上取，並且依 DWG 柱輪廓的方向擺放兩個邊長。
   - 表上的尺寸和 DWG 輪廓差超過 6 mm，列進清單。
   - 再呼叫 `GetOrCreate` 取得型別，最後寫入「柱號」。
   - 處理順序依 D1、D2。
-- [ ] T5：樑：`sizeTableLayer` — done when：build 0 errors，回傳欄位比照 T4，另加 `noLabel`（depends: T2、T3）
+- [ ] T5：樑：`sizeTableCsv` — done when：build 0 errors，回傳欄位比照 T4，另加 `noLabel`（depends: T2b、T3）
   - 新增樑專用的 `GetOrCreate`，參數名稱用 `DetectParams` 找出的 b、h。
-  - 有給 `sizeTableLayer` 時，就不走 `MatchSymbolByLabel`。
+  - 有給 `sizeTableCsv` 時，就不走 `MatchSymbolByLabel`。
   - 寫入「梁號」。
   - 處理順序依 D1、D2、D3。
   - 斜樑的第二波一併處理。
-- [ ] T6：兩支工具的 TS schema 加 `sizeTableLayer` 和說明 — done when：`npm run build` 與 `gen-tools-index.py --check` 都通過（depends: —）
-- [ ] T7：部署並在 S1-03 實機驗收 — done when：AC3、AC4、AC5 通過，`audit_dwg_import` 的 `size_mismatch` 數量等於 `tableDrawingMismatch` 筆數（depends: T4、T5、T6）
+- [ ] T6：兩支工具的 TS schema 加 `sizeTableCsv` 和說明 — done when：`npm run build` 與 `gen-tools-index.py --check` 都通過（depends: —）
+- [ ] T7：部署並在 S1-03 實機驗收 — done when：AC6、AC7、AC8 都通過（depends: T2c、T4、T5、T6）
+  - 步驟依序是：匯出 CSV → 使用者補上 WG3 → 翻模 → 稽核。
   - 用空白結構樣板。
   - 部署前要先關掉 Revit。
-- [ ] T8：迴歸、文件、qaqc — done when：AC6 通過，verify-qaqc 0 FAIL（depends: T7）
+- [ ] T8：迴歸、文件、qaqc — done when：AC9 通過，verify-qaqc 0 FAIL（depends: T7）
   - 跑 worker 測試，以及合成 DXF 的冒煙測試。
   - 文件：`dwg-column-import.md`、`dwg-beam-import.md` 加「尺寸表模式」一節；`dwg-import-audit.md` §7 補註。
   - `CLAUDE.md` 的觸發詞表加上：尺寸表、柱號、梁號。
 
 ## 並行
 
-- T1→T2 是 Python 線，T3 是 C# 線，T6 是 TS 線，三條可以並行。
-- T4、T5 都要等 T2 和 T3 完成。T4、T5 改的是不同檔案，可以並行；但兩者都會用到 T3 的 helper，介面要先定案。
+- T1→T2→T2b 是 Python 線，T3 是 C# 線，T6 是 TS 線，三條可以並行。T2c 要等 T2。
+- T4、T5 都要等 T2b 和 T3 完成。T4、T5 改的是不同檔案，可以並行；但兩者都會用到 T3 的 helper，介面要先定案。
 - T7、T8 依序做。
+
+## 紀錄
+
+### T1（2026-11-03）
+
+- **版面**：先把真表的文字座標印出來，確認以下幾點，解析器照這個寫。
+  - 「編號／尺寸」表頭有兩組，表格分成左右兩半。
+  - 類別標籤和該列的 y 差約 3。
+  - 逗號結尾的編號格接續到下一列，下一列沒有尺寸。
+  - 表格右側是註解欄，`單位：cm` 寫在表頭上方。
+- **解析法**：
+  - 把表頭以下文字的起始 x 分群（間距門檻是字高的 1.5 倍），離表頭最近的那一群就是該欄。
+  - 每半邊編號欄左邊那一群是類別欄。
+  - 列分群用 0.75 倍字高。
+- **測試**：`tests/python/test_size_table.py`，共 27 項，全部用合成表。合成表照真表的結構做，但編號、尺寸都另外編，不放客戶資料。
+  - 先寫測試：模組還不存在，測試紅燈。實作後 24/24 一次就綠了，所以馬上跑 mutation 探針確認測試有在檢查東西。
+  - 第一輪 18 個探針抓到 15 個。漏掉的 3 個都是 fixture 沒覆蓋到：範圍的下界、兩組「其餘」前綴重疊時取最長、範圍兩端前綴不同。補了 3 項測試，18/18。
+  - `tests/python` 全部 101 項 OK。
+- **真表本機驗收**（F 槽 `check_size_table.py`，不進 repo）：
+  - AC1：13/13 對。共 20 條規則。
+  - 略過的區段：基礎 5、板厚 3、牆厚 1；材料強度那一區被拆成以「鋼筋…」為名的區段，略過 1。unparsed 為 0。
+  - AC2：`K-大梁T` 共 94 筆，70 筆是編號，24 筆略過。
+  - 柱號 35 筆全部查到：explicit 18、default 17。
+  - 小梁 34 筆全部查到。
+  - 大梁 68 筆查到，2 筆 `WG3` 查不到：表上沒有 WG3，而 WG 不以 G 開頭，套不到「其餘 G開頭」。這是圖面本身漏了，依 D1 處理。
 
 ## 風險
 
