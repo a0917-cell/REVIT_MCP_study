@@ -48,7 +48,7 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
   - C# handler：沿用 `PickCad`、`GetCadFilePath` 這兩段寫法；呼叫 `PythonWorker` 跑 `size_table_worker.py export`。
   - 預設輸出到 `文件\RevitMCP\size-tables\<CAD 名>.csv`。
   - TS：放在 `dwg-audit-tools.ts` 或新模組；在 annotations 標為唯讀；分類 B；工具數從 240 改為 241。
-- [ ] T3：`MCP/Core/SharedParamHelper.cs` 加 `EnsureInstanceTextParam(doc, name, BuiltInCategory, group)` — done when：`dotnet build -c Release.R23` 0 errors（depends: —）
+- [x] T3：`MCP/Core/SharedParamHelper.cs` 加 `EnsureInstanceTextParam(doc, name, BuiltInCategory, group)` — done when：`dotnet build -c Release.R23` 0 errors（depends: —）
   - 共用參數檔：`文件\RevitMCP\RevitMCP_SharedParams.txt`，可重複使用。
   - 用 try/finally，結束時一定還原使用者原本的 `SharedParametersFilename`。
   - 參數已經存在時直接回傳；但如果它不是文字型別或不是實例參數，要報錯。
@@ -153,6 +153,21 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
   - 尚未補上 qaqc 的比對樣式，留待之後處理。
 - **驗證**：verify-qaqc 80 PASS／0 FAIL；`gen-tools-index --check`、`gen-skills-index --check` 都是 OK。
 - **還沒實機驗證**：要到 T7 部署後，在 Revit 實際跑一次匯出。
+
+### T3（2026-11-03）
+
+- **`SharedParamHelper.EnsureInstanceTextParam(doc, name, bic, out action)`**
+  - 回傳的 action 為 `existing`、`expanded` 或 `created`，必須在呼叫端的 Transaction 內呼叫。
+  - **參數已存在**：
+    - 是實例參數且為文字：直接沿用。品類不在綁定範圍內時，用 `ReInsert` 擴充。
+    - 是類型參數，或不是文字：報錯，不移除、也不重綁別人的參數。
+  - **參數不存在**：
+    - 從 `文件\RevitMCP\RevitMCP_SharedParams.txt` 的群組 `RevitMCP` 取得或建立定義，類型 `SpecTypeId.String.Text`。
+    - 用 `InstanceBinding` 綁到該品類，參數群組為識別資料：2024 以上用 `GroupTypeId.IdentityData`，以下用 `PG_IDENTITY_DATA`，條件寫法和 `GM_GreenMaterial` 相同。
+    - 切換 `SharedParametersFilename` 寫在 try/finally 裡，一定還原。
+    - 共用參數檔裡已有同名但不是文字類型的定義時，報錯。
+- **`SetText(e, def, value)`**：用 `get_Parameter(Definition)` 寫入這個專案參數，不用 `LookupParameter`，避免族群裡同名的參數先被找到。
+- **驗證**：Release.R22、R23、R24、R25、R26 五個 config 都 build 成功，0 errors，兩個 `#if` 分支都有編譯到。實際行為（建立、沿用、擴充、報錯）要到 T7 才能在 Revit 驗證，這個 repo 沒有 C# 測試專案。
 
 ## 風險
 
