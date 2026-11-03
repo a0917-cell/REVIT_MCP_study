@@ -193,3 +193,158 @@ def lookup(table, code, kind):
 
 def _hit(rule, source):
     return {"w": rule["w"], "d": rule["d"], "source": source, "rule": rule["text"], "section": rule["section"]}
+
+
+# ---------------------------------------------------------------- CSV (spec D5-D7)
+# The import tools read only a CSV a person has reviewed: the drawing's table can be incomplete
+# (S1-03 omits WG3) and only a person can add the missing row.
+
+CSV_FIELDS = ["類別", "編號", "寬mm", "深mm", "來源"]
+_REST_CODE = "其餘 {}開頭"
+
+
+def to_csv_rows(table):
+    """One row per code (ranges expanded); each 其餘 prefix stays one row. Table order is kept."""
+    rows = []
+    for r in table["rules"]:
+        codes = list(r["explicit"])
+        for prefix, lo, hi in r["ranges"]:
+            codes += ["%s%d" % (prefix, n) for n in range(lo, hi + 1)]
+        codes += [_REST_CODE.format(p) for p in r["prefixes"]]
+        rows += [{"category": r["section"], "code": c, "w": r["w"], "d": r["d"], "source": r["text"]} for c in codes]
+    return rows
+
+
+def _num(v):
+    return str(int(v)) if float(v).is_integer() else str(v)
+
+
+def write_csv(rows, path, overwrite=False):
+    """UTF-8 with BOM (Excel opens it as UTF-8). Refuses to replace an existing file unless overwrite."""
+    import csv
+    import os
+    if os.path.exists(path) and not overwrite:
+        raise FileExistsError("已有 %s；人工改過的內容會被蓋掉，確定要覆寫請加 overwrite" % path)
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(CSV_FIELDS)
+        for r in rows:
+            w.writerow([r["category"], r["code"], _num(r["w"]), _num(r["d"]), r["source"]])
+
+
+def load_csv(path):
+    """Read a reviewed CSV. Every bad line is reported (by line number) in one ValueError."""
+    import csv
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        lines = list(csv.reader(f))
+    if not lines or [c.strip() for c in lines[0][:len(CSV_FIELDS)]] != CSV_FIELDS:
+        raise ValueError("%s 的表頭應為「%s」" % (path, ",".join(CSV_FIELDS)))
+    rows, errors, seen = [], [], {}
+    for n, cells in enumerate(lines[1:], start=2):
+        cells = [c.strip() for c in cells] + [""] * (len(CSV_FIELDS) - len(cells))
+        if not any(cells):
+            continue
+        category, code, ws, ds, source = cells[:5]
+        kind = MEMBER_KINDS.get(category)
+        if kind is None:
+            errors.append("第 %d 行：類別「%s」不是 柱／大梁／小梁" % (n, category))
+            continue
+        m = _REST.match(code)
+        if not m and not is_code(code):
+            errors.append("第 %d 行：編號「%s」不是編號，也不是「其餘 X開頭」" % (n, code))
+            continue
+        try:
+            w, d = float(ws), float(ds)
+        except ValueError:
+            errors.append("第 %d 行：寬深要是數字（%s、%s）" % (n, ws, ds))
+            continue
+        if w <= 0 or d <= 0:
+            errors.append("第 %d 行：寬深要大於 0（%s、%s）" % (n, ws, ds))
+            continue
+        key = (kind, code)
+        if key in seen:
+            prev = seen[key]
+            if (prev["w"], prev["d"]) != (w, d):
+                errors.append("編號 %s 第 %d 行 %sx%s 與第 %d 行 %sx%s 衝突"
+                              % (code, prev["line"], _num(prev["w"]), _num(prev["d"]), n, _num(w), _num(d)))
+            continue
+        row = {"kind": kind, "category": category, "code": code, "prefix": m.group(1) if m else None,
+               "w": w, "d": d, "source": source, "line": n}
+        seen[key] = row
+        rows.append(row)
+    if errors:
+        raise ValueError("%s 有 %d 處錯誤：\n" % (path, len(errors)) + "\n".join(errors))
+    return rows
+
+
+def lookup_csv(rows, code, kind):
+    """Explicit code first, then the longest matching 其餘 prefix. None if nothing applies."""
+    for r in rows:
+        if r["kind"] == kind and r["prefix"] is None and r["code"] == code:
+            return _csv_hit(r, "explicit")
+    best = None
+    for r in rows:
+        if r["kind"] == kind and r["prefix"] is not None and code.startswith(r["prefix"]):
+            if best is None or len(r["prefix"]) > len(best["prefix"]):
+                best = r
+    return _csv_hit(best, "default") if best else None
+
+
+def _csv_hit(row, source):
+    return {"w": row["w"], "d": row["d"], "source": source, "rule": row["source"], "line": row["line"],
+            "category": row["category"]}
+
+
+# ---------------------------------------------------------------- CLI
+
+def read_layer_texts(path, layer):
+    """TEXT/MTEXT on one layer of a DXF (or a DWG through ODA File Converter)."""
+    import ezdxf
+    if path.lower().endswith(".dwg"):
+        from ezdxf.addons import odafc
+        doc = odafc.readfile(path)
+    else:
+        doc = ezdxf.readfile(path)
+    out = []
+    for e in doc.modelspace().query("TEXT MTEXT"):
+        if e.dxf.layer != layer:
+            continue
+        if e.dxftype() == "TEXT":
+            h = e.dxf.get("halign", 0)
+            p = e.dxf.align_point if (h != 0 and e.dxf.hasattr("align_point")) else e.dxf.insert
+            out.append({"text": e.dxf.text, "x": p.x, "y": p.y, "height": e.dxf.get("height", 0)})
+        else:
+            out.append({"text": e.plain_text(), "x": e.dxf.insert.x, "y": e.dxf.insert.y,
+                        "height": e.dxf.get("char_height", 0)})
+    return out
+
+
+def main(argv):
+    import json
+    usage = "usage: size_table.py export <dxf|dwg> <layer> <csv> [--overwrite]"
+    args = [a for a in argv[1:] if a != "--overwrite"]
+    if len(args) != 4 or args[0] != "export":
+        print(json.dumps({"success": False, "error": usage}))
+        return 1
+    _, cad, layer, csv_path = args
+    try:
+        texts = read_layer_texts(cad, layer)
+        if not texts:
+            raise ValueError("圖層「%s」沒有文字" % layer)
+        table = parse_table(texts)
+        rows = to_csv_rows(table)
+        write_csv(rows, csv_path, overwrite="--overwrite" in argv)
+    except (ValueError, FileExistsError, OSError, IOError) as e:
+        print(json.dumps({"success": False, "error": str(e)}))
+        return 1
+    print(json.dumps({"success": True, "path": csv_path, "rows": len(rows), "rules": len(table["rules"]),
+                      "unit": table["unit"], "skipped": table["skipped"], "unparsed": table["unparsed"]}))
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main(sys.argv))

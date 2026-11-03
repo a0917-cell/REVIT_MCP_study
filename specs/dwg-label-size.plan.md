@@ -35,7 +35,7 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
   - `lookup(code, kind)`：優先序依序是完全相符、清單／範圍、其餘。
   - `is_code(text)`：判斷文字是不是編號。
   - 測試檔 `tests/python/test_size_table.py`，兩種結果都要測：查得到、查不到，以及被濾掉的文字。
-- [ ] T2：`size_table.py` 新增 CSV 的匯出與讀取 — done when：spec AC2、AC3 的單元測試全部通過，S1-03 本機跑 AC4 也通過（depends: T1）
+- [x] T2：`size_table.py` 新增 CSV 的匯出與讀取 — done when：spec AC2、AC3 的單元測試全部通過，S1-03 本機跑 AC4 也通過（depends: T1）
   - `to_csv_rows(table)`：每個編號一列，`~` 範圍展開；「其餘」各自保留成一列。
   - `write_csv(table, path, overwrite)`：用 UTF-8 BOM 寫出。檔案已存在而 `overwrite` 沒給時拒絕寫入。
   - `load_csv(path)`：讀進來，遇到錯誤要報出行號。
@@ -105,6 +105,22 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
   - 柱號 35 筆全部查到：explicit 18、default 17。
   - 小梁 34 筆全部查到。
   - 大梁 68 筆查到，2 筆 `WG3` 查不到：表上沒有 WG3，而 WG 不以 G 開頭，套不到「其餘 G開頭」。這是圖面本身漏了，依 D1 處理。
+
+### T2（2026-11-03）
+
+- **新增**：`to_csv_rows`、`write_csv`、`load_csv`、`lookup_csv`、`read_layer_texts`，以及 CLI `export`。
+  - 所有錯誤一次回報，每筆附行號。
+  - 同一筆資料重複出現可以接受；同一個編號給了不同尺寸，報衝突。
+  - CLI 執行成功時，輸出 JSON 給 T2c 使用。
+- **測試**：`test_size_table.py` 由 27 項增為 48 項。
+  - 新增 CsvExport 5 項、CsvLoad 13 項、Cli 3 項。Cli 會用 ezdxf 產生合成 DXF，再以子程序執行 CLI。
+  - 先寫測試：21 項錯，原因是函式還不存在。實作完成後 48/48 通過。
+- **mutation 探針**：
+  - CSV 部分 17 個探針，第一輪抓到 16 個。漏掉的是 C11（拿掉表頭檢查）：原本那條測試的資料列本身類別就錯，不靠表頭檢查也會報錯，所以那條測試只是擺著好看。改成「表頭錯、資料列正確」之後，17/17 都抓得到。
+  - T1 的解析器探針重跑，仍是 18/18。
+- **S1-03 本機驗收 AC4**：
+  - CLI 匯出 `S1-03-size.csv`，63 列、20 條規則，unparsed 0。
+  - 以 CSV 查和直接查表比對 97 個不同編號（AC1 的 13 個，加上三個標籤層上的所有編號），0 個不同。
 
 ## 風險
 

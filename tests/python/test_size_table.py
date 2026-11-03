@@ -9,8 +9,12 @@ that continues on the next row, ranges with "~", "remaining X-prefix" rows, sect
 not member sizes, a notes column beside the table, a unit line above it) but none of its codes
 or sizes: the real drawing is client data and stays out of the repo.
 """
+import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -212,6 +216,200 @@ class Codes(unittest.TestCase):
         kept, ignored = S.filter_labels(labels)
         self.assertEqual([k["text"] for k in kept], ["GX4-5", "WG", "b1"])
         self.assertEqual(ignored, 2)
+
+
+CSV_HEADER = "類別,編號,寬mm,深mm,來源"
+
+
+def write_text(path, text, bom=True):
+    with open(path, "w", encoding="utf-8-sig" if bom else "utf-8", newline="") as f:
+        f.write(text)
+
+
+class CsvExport(unittest.TestCase):
+    def setUp(self):
+        self.tb = S.parse_table(table())
+        self.rows = S.to_csv_rows(self.tb)
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def codes(self, category):
+        return [r["code"] for r in self.rows if r["category"] == category]
+
+    def test_one_row_per_code_ranges_expanded_remaining_kept(self):
+        self.assertEqual(self.codes("柱"), ["Z0", "Z3", "Z4", "Z7", "Z5", "其餘 Z開頭"])
+        self.assertEqual(self.codes("大梁"), ["GA1", "GB2", "GB3", "GB4", "GB5", "GC1", "GC2", "GC3", "GC4",
+                                             "HG", "其餘 G開頭"])
+        self.assertEqual(self.codes("小梁"), ["s1", "s2", "s3-1", "s3-2", "s3-3", "s4-1", "s4-2"])
+        self.assertEqual(len(self.rows), 24)
+
+    def test_sizes_in_mm_and_source_cell_kept(self):
+        row = next(r for r in self.rows if r["code"] == "GC2")
+        self.assertEqual((row["w"], row["d"]), (450.0, 700.0))
+        self.assertEqual(row["source"], "GC1~GC4")
+        gb5 = next(r for r in self.rows if r["code"] == "GB5")
+        self.assertEqual(gb5["source"], "GB3,GB4, GB5")
+
+    def test_file_has_bom_header_and_integer_sizes(self):
+        path = os.path.join(self.tmp, "t.csv")
+        S.write_csv(self.rows, path)
+        raw = open(path, "rb").read()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+        lines = raw.decode("utf-8-sig").splitlines()
+        self.assertEqual(lines[0], CSV_HEADER)
+        self.assertIn("柱,Z0,500,500,Z0", lines)
+
+    def test_existing_file_is_not_overwritten_without_flag(self):
+        path = os.path.join(self.tmp, "t.csv")
+        write_text(path, "hand edited\n")
+        with self.assertRaises(FileExistsError):
+            S.write_csv(self.rows, path)
+        self.assertEqual(open(path, encoding="utf-8-sig").read(), "hand edited\n")
+        S.write_csv(self.rows, path, overwrite=True)
+        self.assertTrue(open(path, encoding="utf-8-sig").read().startswith(CSV_HEADER))
+
+    def test_round_trip_gives_the_same_answers_as_the_table(self):
+        path = os.path.join(self.tmp, "t.csv")
+        S.write_csv(self.rows, path)
+        loaded = S.load_csv(path)
+        for code, kind in (("Z4", "column"), ("Z9", "column"), ("Z5", "column"), ("GB5", "beam"),
+                           ("GC1", "beam"), ("GC4", "beam"), ("GC5", "beam"), ("HG", "beam"),
+                           ("s4-2", "beam"), ("s4-3", "beam"), ("Z4", "beam"), ("GA1", "column")):
+            with self.subTest(code=code, kind=kind):
+                a, b = S.lookup(self.tb, code, kind), S.lookup_csv(loaded, code, kind)
+                self.assertEqual(a and (a["w"], a["d"]), b and (b["w"], b["d"]))
+
+
+class CsvLoad(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def load(self, body, bom=True):
+        path = os.path.join(self.tmp, "t.csv")
+        write_text(path, CSV_HEADER + "\n" + body, bom)
+        return S.load_csv(path)
+
+    def error(self, body):
+        with self.assertRaises(ValueError) as cm:
+            self.load(body)
+        return str(cm.exception)
+
+    def test_hand_added_row_is_used(self):
+        rows = self.load("大梁,其餘 G開頭,600,900,x\n大梁,WG3,600,900,人工補\n")
+        self.assertEqual(S.lookup_csv(rows, "WG3", "beam")["w"], 600.0)
+        self.assertEqual(S.lookup_csv(rows, "WG3", "beam")["source"], "explicit")
+
+    def test_explicit_beats_remaining_and_longest_prefix_wins(self):
+        rows = self.load("大梁,其餘 G開頭,600,900,x\n大梁,其餘 GY開頭,700,700,x\n大梁,GY5,500,800,x\n")
+        self.assertEqual(S.lookup_csv(rows, "GY5", "beam")["w"], 500.0)
+        self.assertEqual(S.lookup_csv(rows, "GY6", "beam")["w"], 700.0)
+        self.assertEqual(S.lookup_csv(rows, "GX6", "beam")["w"], 600.0)
+        self.assertEqual(S.lookup_csv(rows, "GX6", "beam")["source"], "default")
+        self.assertIsNone(S.lookup_csv(rows, "TB1", "beam"))
+
+    def test_girder_and_secondary_are_beams_columns_are_not(self):
+        rows = self.load("柱,C1,900,900,x\n小梁,b1,300,500,x\n")
+        self.assertEqual(S.lookup_csv(rows, "b1", "beam")["d"], 500.0)
+        self.assertIsNone(S.lookup_csv(rows, "C1", "beam"))
+        self.assertIsNone(S.lookup_csv(rows, "b1", "column"))
+
+    def test_without_bom_still_reads(self):
+        rows = self.load("柱,C1,900,900,x\n", bom=False)
+        self.assertEqual(S.lookup_csv(rows, "C1", "column")["w"], 900.0)
+
+    def test_identical_duplicate_is_fine(self):
+        rows = self.load("柱,C1,900,900,x\n柱,C1,900,900,y\n")
+        self.assertEqual(S.lookup_csv(rows, "C1", "column")["w"], 900.0)
+
+    def test_conflicting_duplicate_names_both_lines(self):
+        msg = self.error("柱,C1,900,900,x\n柱,C1,900,1000,y\n")
+        self.assertIn("C1", msg)
+        self.assertIn("第 2 行", msg)
+        self.assertIn("第 3 行", msg)
+
+    def test_bad_width_names_its_line(self):
+        self.assertIn("第 3 行", self.error("柱,C1,900,900,x\n柱,C2,九十,900,x\n"))
+
+    def test_non_positive_size_is_an_error(self):
+        self.assertIn("第 2 行", self.error("柱,C1,0,900,x\n"))
+
+    def test_unknown_category_names_its_line(self):
+        self.assertIn("第 2 行", self.error("基礎,F1,300,300,x\n"))
+
+    def test_bad_code_names_its_line(self):
+        self.assertIn("第 2 行", self.error("大梁,(1FL-20),600,900,x\n"))
+
+    def test_every_error_is_reported_not_just_the_first(self):
+        msg = self.error("柱,C1,x,900,x\n柱,C2,900,y,x\n")
+        self.assertIn("第 2 行", msg)
+        self.assertIn("第 3 行", msg)
+
+    def test_wrong_header_is_an_error(self):
+        # the data row is valid, so only the header check can reject this file
+        path = os.path.join(self.tmp, "t.csv")
+        write_text(path, "kind,code,w,d,src\n柱,C1,900,900,x\n")
+        with self.assertRaises(ValueError) as cm:
+            S.load_csv(path)
+        self.assertIn("表頭", str(cm.exception))
+
+    def test_blank_lines_are_skipped(self):
+        rows = self.load("柱,C1,900,900,x\n\n,,,,\n")
+        self.assertEqual(len(rows), 1)
+
+
+class Cli(unittest.TestCase):
+    """`size_table.py export <dxf> <layer> <csv>` end to end on a synthetic DXF."""
+
+    def setUp(self):
+        import ezdxf
+        self.tmp = tempfile.mkdtemp()
+        self.dxf = os.path.join(self.tmp, "t.dxf")
+        doc = ezdxf.new()
+        msp = doc.modelspace()
+        for tx in table():
+            msp.add_text(tx["text"], height=40, dxfattribs={"layer": "SIZE"}).set_placement((tx["x"], tx["y"]))
+        msp.add_text("Z1", height=40, dxfattribs={"layer": "OTHER"}).set_placement((0, 0))
+        doc.saveas(self.dxf)
+        self.csv = os.path.join(self.tmp, "out", "t.csv")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def run_cli(self, *extra):
+        script = os.path.join(ROOT, "bridge", "python", "skills", "size_table.py")
+        p = subprocess.run([sys.executable, script, "export", self.dxf, "SIZE", self.csv] + list(extra),
+                           capture_output=True)
+        return p.returncode, json.loads(p.stdout.decode("utf-8"))
+
+    def test_export_writes_the_csv_and_reports(self):
+        code, out = self.run_cli()
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out["success"])
+        self.assertEqual(out["rows"], 24)
+        self.assertEqual(out["unit"], "cm")
+        self.assertEqual([u["text"] for u in out["unparsed"]], ["GQ9"])
+        self.assertEqual(out["skipped"], {"基礎": 2, "板厚": 2, "材料強度：": 1})
+        self.assertEqual(len(S.load_csv(self.csv)), 24)
+
+    def test_second_export_refuses_then_overwrites_with_flag(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        code, out = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertFalse(out["success"])
+        self.assertIn("overwrite", out["error"])
+        self.assertEqual(self.run_cli("--overwrite")[0], 0)
+
+    def test_missing_layer_is_an_error(self):
+        script = os.path.join(ROOT, "bridge", "python", "skills", "size_table.py")
+        p = subprocess.run([sys.executable, script, "export", self.dxf, "NOPE", self.csv], capture_output=True)
+        out = json.loads(p.stdout.decode("utf-8"))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("NOPE", out["error"])
 
 
 if __name__ == "__main__":
