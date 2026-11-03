@@ -35,8 +35,8 @@
 - [x] T9：`MCP/Core/DwgAuditExecutor.cs`：找連結 CAD 與其路徑、transform，依 D1 收集該樓層、落在 CAD 範圍內的結構柱、梁、軸線（含柱的旋轉與型別寬深），寫暫存 JSON；依 `REVITMCP_PYTHON` → `py -3` → `python` 的順序啟動 worker（stdout 以 UTF-8 讀取；worker 輸出已是 ASCII）；回傳結果；`CommandExecutor.cs` 加 case — done when：`dotnet build -c Release.R23` 0 errors（depends: T1 契約）
 - [x] T10：`dwg-audit-tools.ts`（`readOnlyHint: true`）、`index.ts` 三個 profile、`gen-tools-index.py` 分類 B、重新產生 `tools-index.html` — done when：`npm run build` 加上 `gen-tools-index.py --check` 都通過（depends: T9）
 - [x] T11：`.gemini/scripts/revit-build-deploy.ps1` 把 `bridge/python/skills/*_worker.py` 複製到 DLL 同層 — done when：部署後 ProgramData 的 `RevitMCP\` 底下有兩支 worker（depends: —，可和 T1–T10 並行；不同 repo，各自 commit）。**目前只在假 ProgramData 驗過**：Revit 開著，正式部署挪到 T12 開頭
-- [ ] T12 前置：關掉 Revit，執行 `revit-build-deploy.ps1 -ProjectRoot <本 clone>`，確認 VERIFY 那一行寫著 `workers=2/2`。T9 的新 DLL 也是這一步才部署上去
-- [ ] T12：實機冒煙：新開一個空專案，連結合成 DXF，跑三支翻模工具，再跑 `audit_dwg_import` — done when：差異清單和 `EXPECTED` 對得上，並確認 T6 的 transform 假設（depends: T9–T11）⚠ 改完 TS schema 要**重啟 Claude session** 才會看到新工具；部署時一律帶 `-ProjectRoot`
+- [x] T12 前置：關掉 Revit，執行 `revit-build-deploy.ps1 -ProjectRoot <本 clone>`，確認 VERIFY 那一行寫著 `workers=2/2`。T9 的新 DLL 也是這一步才部署上去
+- [x] T12：實機冒煙（done-when 經使用者同意改為逐筆歸因，見「T12 執行步驟」）：新開一個空專案，連結合成 DXF，跑三支翻模工具，再跑 `audit_dwg_import` — done when：差異清單和 `EXPECTED` 對得上，並確認 T6 的 transform 假設（depends: T9–T11）⚠ 改完 TS schema 要**重啟 Claude session** 才會看到新工具；部署時一律帶 `-ProjectRoot`
 - [ ] T13：`domain/dwg-import-audit.md` SOP、`CODE_MAP.md` 新增一行、`verify-qaqc.ps1` 全綠 — done when：verify-qaqc 0 FAIL（depends: T10）
 - [ ] T14：實機 DWG 驗收（AC7）：使用者提供路徑，DWG 需要 ODA File Converter — done when：`issues.csv` 每一列都填了 `verdict`，並統計「工具錯」的筆數（depends: T12；blocked：DWG 路徑、ODA）⚠ ODA 是免費下載，但要先確認是否需要註冊或接受授權條款
 
@@ -297,6 +297,13 @@
   - 樑 dwg 15／revit 14／paired 12。
   - 共用中線那組樑（`60;61`）配對到 Revit 392943，結果 offset 5.1 mm。另一組 `5F;60` 是 `missing`，與第 1、2 輪的發現 6 一致。
   - issues.csv 30 列。
+
+### T12 第 4 輪紀錄（2026-11-03，連結移動 1 m、不重新翻模 → withheld）
+
+- 稽核回報 offset (−503.5, 869.6)，扣掉第 3 輪原有的 (−3.5, 3.5) 後是 (−500, 866.1)，長度 1000.1 mm，和使用者移動的 1000 mm 一致，方向 120°。
+- 稽核結果：outcome `withheld: CAD link looks misaligned`，exit 4，pairedAsIs 0、pairedIfShifted 11，warnings 給出偏移向量。`issues` 是空的，`issues.csv` 只有表頭、0 列。每一類的 summary 都寫著「N issue row(s) withheld」，並附 dwg／revit／paired 數量。
+- 網格線 paired 6：平行於位移方向的網格線，沿著自身方向滑動後仍然對得上。這是預期行為，而且只出現在被扣住、不輸出的 summary 裡。
+- **T12 完成**：四輪的 outcome 都符合預期，每一列 issue 都歸得了因，T6／T9 留下的 transform 和 b×h 假設也都驗證過。過程中找到 1 個稽核 bug，已修（3f764e6）；另找到 9 項翻模工具的發現，留給 T13 SOP。
 
 ## 並行性
 
