@@ -38,7 +38,7 @@
 - [x] T12 前置：關掉 Revit，執行 `revit-build-deploy.ps1 -ProjectRoot <本 clone>`，確認 VERIFY 那一行寫著 `workers=2/2`。T9 的新 DLL 也是這一步才部署上去
 - [x] T12：實機冒煙（done-when 經使用者同意改為逐筆歸因，見「T12 執行步驟」）：新開一個空專案，連結合成 DXF，跑三支翻模工具，再跑 `audit_dwg_import` — done when：差異清單和 `EXPECTED` 對得上，並確認 T6 的 transform 假設（depends: T9–T11）⚠ 改完 TS schema 要**重啟 Claude session** 才會看到新工具；部署時一律帶 `-ProjectRoot`
 - [x] T13：`domain/dwg-import-audit.md` SOP、`CODE_MAP.md` 新增一行、`verify-qaqc.ps1` 全綠 — done when：verify-qaqc 0 FAIL（depends: T10）
-- [ ] T14：實機 DWG 驗收（AC7）：使用者提供路徑，DWG 需要 ODA File Converter — done when：`issues.csv` 每一列都填了 `verdict`，並統計「工具錯」的筆數（depends: T12；blocked：DWG 路徑、ODA）⚠ ODA 是免費下載，但要先確認是否需要註冊或接受授權條款
+- [x] T14（範圍為柱＋樑，網格線未稽核，見 T14 紀錄）：實機 DWG 驗收（AC7）：使用者提供路徑，DWG 需要 ODA File Converter — done when：`issues.csv` 每一列都填了 `verdict`，並統計「工具錯」的筆數（depends: T12；blocked：DWG 路徑、ODA）⚠ ODA 是免費下載，但要先確認是否需要註冊或接受授權條款
 
 ## 紀錄
 
@@ -332,6 +332,41 @@
   - verify-qaqc：80 PASS／0 FAIL／4 WARN。WARN 和 SKIP 都是開工前就有的；部署類 SKIP 是因為 qaqc 查的是 Roaming 路徑。
   - `gen-skills-index --check`、`gen-tools-index --check` 都 OK。
   - 瀏覽器 pane 無法對本機檔案執行檢查，卡片渲染沒有實際目視，只靠 qaqc 的 domain-index 涵蓋檢查。
+
+### T14 紀錄（2026-11-03，變電站 A 棟 S1-03 1F 結構平面，真圖）
+
+- **圖檔**：`S1-03_A棟-1F結構平面圖.dwg`，AC1032（AutoCAD 2018），202 KB。
+  - 本機沒有 ODA。使用者選擇改轉 DXF，用 AutoCAD 2027 的 `accoreconsole.exe` 跑 `DXFOUT` 2018。轉檔工具 `dwg2dxf.ps1` 放在 F 槽 AI 資料夾，不在本 repo。
+  - 轉出的 DXF 有 60 個圖層，沒有 xref，`$INSUNITS=0`。柱斷面多為 90×90，由此判定單位是 cm。原 DWG 的修改時間沒變。
+- **範圍**：使用者決定這次只稽核柱和樑，網格線沒有專屬圖層，這次不做。
+  - 柱：`RC柱`，柱號文字在 `K-柱T`。
+  - 大梁：`K-大梁`，文字在 `K-大梁T`。
+  - 小梁：`K-小梁`，文字在 `K-小梁T`。
+- **翻模前先修工具**（T12 發現 1、2；使用者選擇「先修工具的 python」）：
+  - 新增 `MCP/Core/PythonWorker.cs`：直譯器依序找 `REVITMCP_PYTHON` → `py -3` → `python`，逾時就終止程序並報錯。逾時時間依使用者選擇定為 120 秒。
+  - DwgAudit、DwgColumn、DwgBeam 三支共用這個啟動器。
+  - 樑工具：worker 報錯時照實拋出；有讀到 CAD 但標籤 0 筆時回傳空清單，狀態為 `ok`，不再顯示 `no_worker`。
+  - Release.R23：0 errors。
+  - 離線驗證：`py -3` 讀到柱號 35 筆、大梁標籤 94 筆、小梁標籤 41 筆；改用純 `python` 仍然報缺 ezdxf。
+  - 部署：先請使用者關掉兩個 Revit，其中一個開著 TKG_C1 實際專案。部署後 DLL 的 hash 一致，內含 `REVITMCP_PYTHON`。
+- **實機驗證修正**：
+  - 柱：`labelReadStatus=ok`，讀到 35 筆。樑：`ok`，讀到 94 筆。
+  - 但名稱模式在空白樣板一根都建不出來，因為沒有 C1、GX4-5 這類型別。
+  - 因此柱改用模式 A（35/35），大梁用快速模式 400×800（67 根），小梁用快速模式 300×600（33 根）。
+- **稽核**：連結時 `unit=Centimeter`。worker 猜出的單位也是 10 mm／單位，offset 0。
+  - 柱：35/35 match。
+  - 大梁：dwg 67／paired 66。小梁：33/33。
+  - 每一批的 extras 都包含另一批的樑，共 100 列。用 F 槽的 `merge_verdicts.py` 依 revitType 剔除，並印出剔除數。剔除後合併成 `S1-03-verdict.csv`，共 96 列。
+- **verdict（使用者定案「照填的定案」）**：
+  - 可接受 93 列：89 列是快速模式造成的寬度差，4 列是斜向大梁端點延伸 200 mm。
+  - 工具錯 2 列，都是同一支 11 m 大梁：DWG 由 `D5E;10C3;D61` 三段組成，工具只建出 600 mm。T12 的發現 5、6 在真圖上重現。
+  - 待判 1 列：小梁圖層上一條 5.4 m 單線。
+  - **「工具錯」2 列，對應 1 支樑。**
+- **AC7 評估**：稽核工具在真圖上沒有出現誤報；96 列都歸得了因。最大的雜訊來源是翻模方式（快速模式），不是稽核本身。
+- **沒做的**：
+  - 網格線。
+  - 柱號、樑號的型別比對：需要專案內先有對應型別。
+  - 4 支斜樑的延伸，只從座標推論，沒有在 Revit 畫面上確認。
 
 ## 並行性
 

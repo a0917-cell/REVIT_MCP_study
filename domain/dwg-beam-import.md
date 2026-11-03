@@ -120,7 +120,8 @@ if (zOffsetParam != null) zOffsetParam.Set(0.0); // 強制歸零
 
 ### 3.3.1 已知限制（2026-11-03，`audit_dwg_import` 實機冒煙）
 建完樑後可以用 `audit_dwg_import` 回頭比對，詳見 `dwg-import-audit.md` 第 7 節。和樑有關的：
-- **名稱對應模式讀標籤時直接呼叫 `python`**：若 PATH 上的 `python` 沒裝 ezdxf，worker 會失敗，讀到 0 筆標籤。工具卻回報 `labelReadStatus=no_worker`（「找不到 ezdxf_worker.py」），而且**一根都不建**。看到這個訊息，先確認 `python -c "import ezdxf"` 能不能跑，不要只去找 worker 檔案。
+- **（已修，2026-11-03）名稱對應模式讀標籤時直接呼叫 `python`**：PATH 上的 `python` 沒裝 ezdxf 時，worker 報錯被當成「此 CAD 無此圖層」略過，最後回報 `labelReadStatus=no_worker`（「找不到 ezdxf_worker.py」），一根都不建。現在走 `MCP/Core/PythonWorker.cs`（`REVITMCP_PYTHON` → `py -3` → `python`），worker 報錯會照實回傳 `error`，讀到 0 筆回 `ok`。實圖驗證讀到 94 筆大梁標籤。
+- **名稱模式需要型別先存在**：標籤讀到了，但專案內沒有以該樑號開頭的型別（例如空白樣板沒有 `GX4-5_…`）時，每根都會 failed。先載入或建立型別，或改用快速模式。
 - **一側畫成兩段共線時**，只會建出其中一段的長度。
 - **每條線只配對一次**：T 字接頭斷開的另一段、共用中線的第二根樑都會漏建。
 - **連結旋轉時**，折線樑的兩個端蓋會被誤認成一根短樑。

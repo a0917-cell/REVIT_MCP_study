@@ -32,8 +32,9 @@ metadata:
 | CAD 以「連結」加入（`link_cad_to_view`），不是匯入 | 匯入的 ImportInstance 沒有原檔路徑，報錯 |
 | 目前視圖是有樓層的平面圖 | 報錯，不執行 |
 | 視圖內只有一支 CAD 連結，或給了 `cadId` | 多支連結時報錯並列出可選的 id |
-| 本機有 Python 3 與 ezdxf：`py -3 -m pip install ezdxf` | 依序找 `REVITMCP_PYTHON` → `py -3` → `python`，用**第一個找得到的**直譯器（找不到才換下一個）；那個直譯器沒裝 ezdxf 就失敗，不會再往下試 |
-| DWG 另需 ODA File Converter；DXF 不需要 | DWG 讀不到 |
+| 本機有 Python 3 與 ezdxf：`py -3 -m pip install ezdxf` | 依序找 `REVITMCP_PYTHON` → `py -3` → `python`，用**第一個找得到的**直譯器（找不到才換下一個）；那個直譯器沒裝 ezdxf 就失敗，不會再往下試。柱、樑翻模讀標籤時也走同一套順序（`MCP/Core/PythonWorker.cs`） |
+| DWG 另需 ODA File Converter；DXF 不需要 | DWG 讀不到。沒有 ODA 但有 AutoCAD 時，可以用 `accoreconsole.exe` 跑 `DXFOUT` 批次另存 DXF（AutoCAD 自己的寫檔器，圖元不變），再連結 DXF |
+| `$INSUNITS=0`（圖面沒設單位）時，連結 CAD 要明確指定單位（例如 `unit=Centimeter`） | 稽核端會試 mm／cm／m 取配對最多者並在 warnings 回報，但 Revit 端的連結比例要先對 |
 | `dwg_audit_worker.py` 在 DLL 同層（`revit-build-deploy.ps1` 會一併部署 `*_worker.py`） | 「找不到 dwg_audit_worker.py」 |
 
 ---
@@ -139,8 +140,8 @@ metadata:
 
 | # | 工具 | 現象 | 稽核看到的 |
 |---|---|---|---|
-| 1 | `create_columns_from_dwg` | 讀柱號時直接呼叫 `python`，不走 `py -3`。若 PATH 上的 `python` 沒有 ezdxf，柱號就不會對應 | 給了 `columnTextLayer` 時，每根都是 `type_mismatch` |
-| 2 | `create_beams_from_dwg` | 同樣的 `python` 問題。另外讀到 0 筆標籤時會被報成 `no_worker`（「找不到 ezdxf_worker.py」），名稱模式因此一根都建不出來 | 樑全部 `missing` |
+| 1 | `create_columns_from_dwg` | **已修（2026-11-03）**：原本讀柱號時直接呼叫 `python`，PATH 上的 `python` 沒有 ezdxf 就讀不到柱號；現在走 `PythonWorker`（`REVITMCP_PYTHON` → `py -3` → `python`） | 修正前：給了 `columnTextLayer` 時每根都是 `type_mismatch` |
+| 2 | `create_beams_from_dwg` | **已修（2026-11-03）**：同樣的 `python` 問題，加上 worker 報錯被當成「此 CAD 無此圖層」略過、讀到 0 筆標籤被報成 `no_worker`。現在報錯照實回傳，0 筆回 `ok`、筆數 0 | 修正前：名稱模式一根都建不出來，樑全部 `missing` |
 | 3 | 柱 | L 形等非矩形柱以外框建成方柱 | `present_unchecked` |
 | 4 | 柱 | 不封閉的折線被當成柱 | `extra`（尺寸怪、帶旋轉） |
 | 5 | 樑 | 一側畫成兩段共線時，只建出一半長 | `break_diff`（約差一半）；剛好在重疊比例邊界時變成 `missing` 加 `extra` |
@@ -150,6 +151,8 @@ metadata:
 | 9 | 樑 | 連結旋轉時，折線樑的兩個端蓋被當成一根短樑 | `extra`（長度約等於樑寬） |
 
 另外，樑端被延伸到交叉樑中心線（DWG 畫到樑面）時，會出現 `break_diff`，差距約半個樑寬。建模上通常可以接受。
+
+**實圖驗收（T14，2026-11-03，變電站 A 棟 S1-03 1F 結構平面）**：柱 35/35 match；大梁 67 根配對 66、小梁 33/33。96 列差異由使用者定案：可接受 93（89 列是快速模式整批用一個型別造成的寬度差、4 列是斜向大梁端點延伸 200 mm）、工具錯 2（同一支 11 m 大梁：DWG 由三段線組成，工具只建出 600 mm，第 5、6 項在實圖重現）、待判 1（小梁圖層一條 5.4 m 單線）。名稱對應模式在空白樣板一根都建不出來，因為沒有 C1、GX4-5 這類型別名稱，需要先載入或建立對應型別。
 
 ---
 

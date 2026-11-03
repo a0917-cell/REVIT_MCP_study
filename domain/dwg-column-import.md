@@ -196,7 +196,8 @@ flowchart TD
 - **案例 2（2026-06-16，2FL 汀洲路）**：DXF `$INSUNITS=0`（實為 cm），柱輪廓 `S-COLS-CONC`、柱號 `S-COLS-LABL`（`C3a(100×60)`），族群 `2_RC柱-矩形`。自動偵測單位 cm，前綴比對 `C3a_100 x 60`，**12/12 成功、unmatchedLabels 空**（模式 C）。
 - **案例 3（2026-06-18，回溯驗證）**：合成 mm 檔與 `$INSUNITS=0` cm 檔各跑模式 C，`matchDebug` 兩者 `dist=0`（mm raw=12000、cm raw=1200 都收斂同位置），證單位自動偵測；happy path 建出 C1~C5 六根、`unmatchedLabels` 空。
 - **稽核發現（2026-11-03，`audit_dwg_import` 實機冒煙）**：建完柱後可以用 `audit_dwg_import` 回頭比對，詳見 `dwg-import-audit.md` 第 7 節。和柱有關的：
-  - 模式 C 讀柱號時直接呼叫 `python`。PATH 上的 `python` 沒裝 ezdxf，柱號就不會對應，回傳 `labelReadStatus=error`，柱照樣建出來。
+  - （已修，2026-11-03）模式 C 原本直接呼叫 `python`，PATH 上的 `python` 沒裝 ezdxf 就讀不到柱號（`labelReadStatus=error`）；現在走 `MCP/Core/PythonWorker.cs`（`REVITMCP_PYTHON` → `py -3` → `python`），實圖驗證讀到 35 筆柱號。
+  - 模式 C 需要型別先存在：柱號讀到了，但族群裡沒有 `C1…` 這類型別時（例如空白樣板），35 根全部 failed、一根都不建。改用模式 A 依尺寸自動建型別，或先載入型別。
   - L 形等非矩形柱會以外框建成方柱，而不是略過。
   - 不封閉的折線也會被當成柱。
   - 連結旋轉時，倒角柱和用 LINE 圍成的柱會遺失旋轉角。
