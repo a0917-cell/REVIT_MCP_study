@@ -53,7 +53,7 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
   - 用 try/finally，結束時一定還原使用者原本的 `SharedParametersFilename`。
   - 參數已經存在時直接回傳；但如果它不是文字型別或不是實例參數，要報錯。
   - ⚠ 參數會永久留在專案裡。要回退得在 Revit 手動刪參數，而且不會影響已經寫入的其他參數。
-- [ ] T4：柱：`sizeTableCsv` — done when：build 0 errors，回傳多出 `sizeTable`、`tableMiss`、`labelAmbiguous`、`tableDrawingMismatch`、`柱號Written` 等欄位（depends: T2b、T3）
+- [x] T4：柱：`sizeTableCsv` — done when：build 0 errors，回傳多出 `sizeTable`、`tableMiss`、`labelAmbiguous`、`tableDrawingMismatch`、`柱號Written` 等欄位（depends: T2b、T3）
   - 標籤配對到柱。
   - 尺寸從表上取，並且依 DWG 柱輪廓的方向擺放兩個邊長。
   - 表上的尺寸和 DWG 輪廓差超過 6 mm，列進清單。
@@ -168,6 +168,25 @@ Spec：`specs/dwg-label-size.md`（決定 D1–D8）。2026-11-03。
     - 共用參數檔裡已有同名但不是文字類型的定義時，報錯。
 - **`SetText(e, def, value)`**：用 `get_Parameter(Definition)` 寫入這個專案參數，不用 `LookupParameter`，避免族群裡同名的參數先被找到。
 - **驗證**：Release.R22、R23、R24、R25、R26 五個 config 都 build 成功，0 errors，兩個 `#if` 分支都有編譯到。實際行為（建立、沿用、擴充、報錯）要到 T7 才能在 Revit 驗證，這個 repo 沒有 C# 測試專案。
+
+### T4（2026-11-03）
+
+- **`DwgColumnExecutor` 新增尺寸表模式**，有給 `sizeTableCsv` 時啟用：
+  - `textLayerName` 改為必填；CSV 檔不存在就直接報錯。
+  - 呼叫 `ReadLabelsFromCad` 時多帶 `sizeTableCsv`，worker 改用 4 個參數。標籤多帶查表結果（`Size`、`SizeW`、`SizeD`、`SizeSource`、`SizeLine`）。
+  - 讀取失敗、讀到 null、或讀到 0 筆編號，都直接報錯。避免整批悄悄退回幾何尺寸，結果看起來還是成功。
+- **在 Transaction 開頭先確保「柱號」參數存在**：`SharedParamHelper.EnsureInstanceTextParam`，品類用 `bic`，結構柱、建築柱都適用。
+- **`SymFromSizeTable` 對每根柱的處理**：
+  - 取 2000 mm 內最近的編號。
+  - 第二近的距離小於最近的 2 倍時，列入 `labelAmbiguous`（D2）。
+  - 查不到表的列入 `tableMiss`，改用幾何尺寸（D1）。
+  - 沒有標籤的列入 `noLabel`，「柱號」留空。
+  - 表上的兩個尺寸，取與輪廓 (W, D) 總差最小的方向擺放；任一邊差超過 6 mm 就列入 `tableDrawingMismatch`，但型別仍照表。6 mm 和稽核的 `SIZE_TOL` 相同。
+  - 最後呼叫 `GetOrCreate` 取得型別，再用 `SetText` 寫入「柱號」。
+- **回傳**：`mode`、`numberParam{name,action}`、`numbersWritten`、`sizeTable`（編號→尺寸→根數），以及上面四份清單。
+- **沒給 `sizeTableCsv` 時**：舊路徑只多了一個傳 null 的參數和加寬的 tuple，worker 仍用兩個參數呼叫；這個介面 T2b 已經驗證過輸出逐 byte 相同。
+- **驗證**：R22–R26 五個 config 都 build 成功，0 errors。這段 C# 沒有自動測試，方向判定和清單內容要到 T7 用 S1-03 實機驗。
+- **順手發現（本計畫不處理）**：`MakeRect` 裡有 `if (Math.Abs(wMm - dMm) < Tol) rot = 0;`，正方形柱的旋轉角會被直接丟掉。這就是 T12 發現 8 的根因。
 
 ## 風險
 
