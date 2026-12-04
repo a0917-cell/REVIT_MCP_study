@@ -20,17 +20,9 @@ export function registerRevitTools(): Tool[] {
 }
 
 /**
- * 執行 Revit 工具
+ * 依命令名稱決定 Node 端等待 Revit 回應的逾時（毫秒）。
  */
-export async function executeRevitTool(
-    toolName: string,
-    args: Record<string, any>,
-    client: RevitSocketClient
-): Promise<any> {
-    // 將工具名稱轉換為 Revit 命令名稱
-    // 如果是 query_elements_with_filter，映射到 C# 的 query_elements
-    const commandName = toolName === "query_elements_with_filter" ? "query_elements" : toolName;
-
+export function commandTimeoutMs(commandName: string): number {
     // 跨文件命令需要較長 timeout（開啟 .rvt/.rfa 檔案較費時）
     const CROSS_DOC_COMMANDS = new Set(["read_source_file_sheets", "copy_sheets_from_file", "sync_sheet_parameters_from_source", "inject_green_material_into_family"]);
 
@@ -42,9 +34,27 @@ export async function executeRevitTool(
     // 逾時後 Revit 仍會繼續跑，重跑會重複放標記，所以給 300 秒。
     const LONG_RUNNING_COMMANDS = new Set(["check_beam_clear_height", "check_mep_spacing", "export_view_image", "batch_modify_elements"]);
 
-    const timeoutMs = LONG_RUNNING_COMMANDS.has(commandName)
-        ? 300000
-        : CROSS_DOC_COMMANDS.has(commandName) || SLOW_COMMANDS.has(commandName) ? 120000 : 30000;
+    // 互動點選：停在 Revit 等使用者切視窗、點選，時間由人決定，給 300 秒（pick-tools.ts）。
+    const INTERACTIVE_COMMANDS = new Set(["pick_points", "pick_elements"]);
+
+    if (LONG_RUNNING_COMMANDS.has(commandName) || INTERACTIVE_COMMANDS.has(commandName)) return 300000;
+    if (CROSS_DOC_COMMANDS.has(commandName) || SLOW_COMMANDS.has(commandName)) return 120000;
+    return 30000;
+}
+
+/**
+ * 執行 Revit 工具
+ */
+export async function executeRevitTool(
+    toolName: string,
+    args: Record<string, any>,
+    client: RevitSocketClient
+): Promise<any> {
+    // 將工具名稱轉換為 Revit 命令名稱
+    // 如果是 query_elements_with_filter，映射到 C# 的 query_elements
+    const commandName = toolName === "query_elements_with_filter" ? "query_elements" : toolName;
+
+    const timeoutMs = commandTimeoutMs(commandName);
 
     // 發送命令到 Revit
     const response = await client.sendCommand(commandName, args, timeoutMs);

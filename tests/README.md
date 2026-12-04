@@ -69,12 +69,34 @@ drop the right-angle triangle preference, switch to banker's rounding, make skip
 the units digit, accept a missing start element, chain row grouping off the previous point);
 all six turned the suite red. A suite that has never been made to fail is not evidence.
 
+## RevitMCP.Tests.PickTools
+
+Covers the pure decision logic behind `pick_points` and `pick_elements`: the `count` and
+`mode` argument rules, which view types can host a picked point (3D only with a work plane;
+schedules and browsers never), how a pick session is summarised (`complete` / `partial` /
+`cancelled`, where ESC is the normal way to end an open-ended point pick), feet-to-mm
+rounding, and `OST_`/English category-name parsing.
+
+The interactive part -- `Selection.PickPoint` / `PickObject(s)` waiting on the user inside
+Revit, the category filter during a live pick, bringing the Revit window to the front -- is
+**not** covered here and can only be checked by hand in Revit.
+
+41 checks. Four mutation probes were run on 2026-12-04 (report a partial session as
+complete, accept `count` 0, allow 3D without a work plane, drop the numeric-string guard in
+category parsing). The first three turned the suite red; the fourth survived because the
+guard was dead code -- the `OST_` prefix already stops numeric strings from parsing -- so the
+guard was removed rather than kept untested.
+
+The tool schemas, the 300 s Node-side timeout and the per-profile registration are covered
+on the TypeScript side: `npm --prefix MCP-Server run build`, then
+`npm --prefix MCP-Server run test:pick-tools-contract`.
+
 ## Adding to these
 
 The add-in is referenced with `Private=false`, so it is never copied next to the harness and
 a rebuilt `MCP/` is picked up without rebuilding the test. `tests/Directory.Build.props`
 bakes the resolved path in as assembly metadata for the `AssemblyResolve` hook in
-`tests/Shared/RevitAssemblies.cs`, which is linked into both projects.
+`tests/Shared/RevitAssemblies.cs`, which is linked into every harness project.
 
 Anything reachable without a live `Document` belongs here. Anything needing an open model
 does not — say so in the output rather than pretending it was covered.

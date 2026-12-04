@@ -576,6 +576,15 @@ namespace RevitMCP.Core
                         result = GetSelectedElements();
                         break;
 
+                    // 互動點選（CommandExecutor.Pick.cs）：停在 UI 執行緒等使用者點
+                    case "pick_points":
+                        result = PickPoints(parameters);
+                        break;
+
+                    case "pick_elements":
+                        result = PickElements(parameters);
+                        break;
+
                     case "get_connector_info":
                         result = GetConnectorInfo(parameters);
                         break;
