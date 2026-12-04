@@ -325,6 +325,10 @@ namespace RevitMCP.Core
                         result = CreateFloorAreaFormula(parameters);
                         break;
 
+                    case "create_wall_outline_area":
+                        result = CreateWallOutlineArea(parameters);
+                        break;
+
                     case "get_room_surface_areas":
                         result = GetRoomSurfaceAreas(parameters);
                         break;

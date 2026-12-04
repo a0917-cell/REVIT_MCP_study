@@ -91,6 +91,37 @@ The tool schemas, the 300 s Node-side timeout and the per-profile registration a
 on the TypeScript side: `npm --prefix MCP-Server run build`, then
 `npm --prefix MCP-Server run test:pick-tools-contract`.
 
+## RevitMCP.Tests.WallOutline
+
+Covers the pure geometry behind `create_wall_outline_area` (繞牆面積): the
+`boundaryLocation` argument (`center` / `core` / `exterior`, `finish` rejected), loop
+orientation, where probe points land beyond a wall edge (outside of the loop, perpendicular,
+1 or 3 stations), and the per-edge outward offset that turns a wall-centre loop into an
+exterior-face loop -- including a CW input, collinear walls of equal and of different
+thickness (the latter must produce a jog), and an L shape's concave corner.
+
+What needs a live model is **not** covered: placing temporary rooms, deciding interior vs
+exterior walls from whether a probe room encloses, the rollback, and writing area boundary
+lines / Areas / tags. Those are checked by hand in an Area Plan in Revit.
+
+It also covers where each outline edge must move once Revit's room boundary is measured
+against the wall's own centre plane (`OutlineEdgeShiftMm`) and where a compound wall's core
+centre sits (`CoreCenterFromExteriorFaceMm`). Two whole-loop cases: the live TEST.rvt run on
+2026-12-04 (boundary at the wall centre, 9500 x 8100, center 76.95 / exterior 80.51 m2,
+checked against the walls' bounding boxes), and a hypothetical loop returned on the walls'
+exterior faces. The tool measures each edge against the wall's two side faces rather than
+trusting where Revit puts the room boundary. That is defensive: an earlier 2026-12-04 report
+that the boundary followed the location-line parameter was a misdiagnosis, never reproduced.
+
+41 checks. Five mutation probes were run on 2026-12-04 (flip the probe normal, drop the jog
+point for parallel neighbouring edges, make the orientation test always false, ignore where
+the boundary actually sits, put the core centre on the core's far face); all five turned the
+suite red.
+
+The tool schema, the dry-run default, the annotations and the 300 s Node-side timeout are
+covered on the TypeScript side: `npm --prefix MCP-Server run build`, then
+`npm --prefix MCP-Server run test:wall-outline-contract`.
+
 ## Adding to these
 
 The add-in is referenced with `Private=false`, so it is never copied next to the harness and

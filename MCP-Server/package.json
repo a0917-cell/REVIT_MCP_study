@@ -26,6 +26,7 @@
     "build": "tsc && node scripts/build-apps.mjs",
     "test:opening-candidate-contract": "node scripts/test-opening-candidate-contract.mjs",
     "test:pick-tools-contract": "node scripts/test-pick-tools-contract.mjs",
+    "test:wall-outline-contract": "node scripts/test-wall-outline-contract.mjs",
     "start": "node build/index.js",
     "dev": "tsc && node build/index.js",
     "watch": "tsc --watch",
