@@ -5,12 +5,6 @@
 
 import WebSocket from 'ws';
 
-export interface RevitCommand {
-    commandName: string;
-    parameters: Record<string, any>;
-    requestId?: string;
-}
-
 export interface RevitResponse {
     success: boolean;
     data?: any;

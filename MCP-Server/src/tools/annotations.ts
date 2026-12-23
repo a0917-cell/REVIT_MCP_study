@@ -5,7 +5,7 @@
  *   1. OVERRIDE            — 精確工具名稱覆寫（讀模型寫外部檔 / 只動環境-視圖狀態的例外）
  *   2. DESTRUCTIVE_NAMES   — 精確工具名稱，破壞性操作（不可逆刪除）
  *   3. READONLY_PREFIXES   — 名稱前綴比對，唯讀操作
- *   4. 其餘（含 WRITE_PREFIXES 比對到的與完全比對不到的）— 預設視為非破壞性寫入操作
+ *   4. 其餘                — 預設視為非破壞性寫入操作
  */
 
 import { Tool, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
@@ -29,44 +29,6 @@ export const READONLY_PREFIXES: string[] = [
     "zoom_",
     // pick_points / pick_elements：只等使用者點選並回傳座標或元件資訊，不開 Transaction、不改選取集
     "pick_",
-];
-
-/** 寫入類工具的名稱前綴（readOnlyHint=false, destructiveHint=false） */
-export const WRITE_PREFIXES: string[] = [
-    "create_",
-    "modify_",
-    "set_",
-    "batch_",
-    "move_",
-    "apply_",
-    "assign_",
-    "change_",
-    "align_",
-    "arrange_",
-    "sync_",
-    "copy_",
-    "renumber_",
-    "remap_",
-    "flip_",
-    "hide_",
-    "unhide_",
-    "join_",
-    "rejoin_",
-    "unjoin_",
-    "link_",
-    "place_",
-    "position_",
-    "override_",
-    "clear_",
-    "convert_",
-    "grade_",
-    "duplicate_",
-    "adjust_",
-    "add_",
-    "auto_",
-    "scale_",
-    "shift_",
-    "import_",
 ];
 
 /** 精確工具名稱：破壞性操作（destructiveHint=true） */
@@ -202,7 +164,7 @@ export function classify(name: string): ClassificationHints {
         return { readOnlyHint: true, destructiveHint: false };
     }
 
-    // 涵蓋 WRITE_PREFIXES 比對到的工具，以及完全比對不到任何前綴／覆寫表的工具（安全預設）。
+    // 其餘一律視為非破壞性寫入（安全預設）。
     return { readOnlyHint: false, destructiveHint: false };
 }
 

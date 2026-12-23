@@ -35,11 +35,6 @@ const APP_RESOURCES: Record<string, AppResourceDef> = {
   },
 };
 
-/** Returns true if `uri` is a registered app UI resource. */
-export function isAppResource(uri: string): boolean {
-  return Object.prototype.hasOwnProperty.call(APP_RESOURCES, uri);
-}
-
 /** `resources/list` entries for the app UIs. */
 export function listAppResources() {
   return Object.entries(APP_RESOURCES).map(([uri, def]) => ({
