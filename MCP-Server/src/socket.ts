@@ -239,7 +239,12 @@ export class RevitSocketClient {
             timeoutTimer = setTimeout(() => {
                 if (this.responseHandlers.has(requestId)) {
                     this.responseHandlers.delete(requestId);
-                    reject(new Error('Command timed out'));
+                    // No reply in time is not a failure: Revit may still run or finish the command.
+                    reject(new Error(
+                        `Command timed out after ${timeoutMs / 1000}s: ${commandName}. ` +
+                        'It may still have taken effect in Revit. ' +
+                        'If it writes to the model, query the model for the result before sending it again.'
+                    ));
                 }
             }, timeoutMs); // default 30 seconds; cross-document commands pass a longer value
         });

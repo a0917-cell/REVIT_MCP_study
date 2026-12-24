@@ -32,6 +32,7 @@
     "test:structure-chain-contract": "node scripts/test-structure-chain-contract.mjs",
     "test:opening-marks-contract": "node scripts/test-opening-marks-contract.mjs",
     "test:experimental-gate-contract": "node scripts/test-experimental-gate-contract.mjs",
+    "test:socket-timeout-contract": "node scripts/test-socket-timeout-contract.mjs",
     "start": "node build/index.js",
     "dev": "tsc && node build/index.js",
     "watch": "tsc --watch",
