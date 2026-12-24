@@ -320,6 +320,7 @@ namespace RevitMCP.Core
             var createdLineIds = new List<long>();
             long? areaId = null, tagId = null;
             double? placedAreaM2 = null;
+            Area placed = null;
 
             if (!dryRun)
             {
@@ -339,12 +340,10 @@ namespace RevitMCP.Core
                         {
                             doc.Regenerate();
                             UV seedUv = new UV(seedXmm / FeetToMm, seedYmm / FeetToMm);
-                            Area area = doc.Create.NewArea(areaPlan, seedUv);
-                            areaId = area.Id.GetIdValue();
+                            placed = doc.Create.NewArea(areaPlan, seedUv);
+                            areaId = placed.Id.GetIdValue();
                             if (tagArea)
-                                tagId = doc.Create.NewAreaTag(areaPlan, area, seedUv)?.Id.GetIdValue();
-                            doc.Regenerate();
-                            placedAreaM2 = Math.Round(area.Area * 0.09290304, 4);
+                                tagId = doc.Create.NewAreaTag(areaPlan, placed, seedUv)?.Id.GetIdValue();
                         }
 
                         TransactionHelper.CommitOrThrow(trans);
@@ -356,6 +355,10 @@ namespace RevitMCP.Core
                         throw new Exception($"繞牆面積寫入失敗，已回滾：{ex.Message}", ex);
                     }
                 }
+
+                // 提交後才讀：提交前即使 Regenerate，新 Area 的面積仍可能是 0（2026-12-24 Revit 2023 實測），會誤報未封閉
+                if (placed != null)
+                    placedAreaM2 = Math.Round(placed.Area * 0.09290304, 4);
 
                 if (placedAreaM2.HasValue && placedAreaM2.Value <= 0)
                     warnings.Add("Area 已放置但面積為 0（未封閉）。可能是既有區域邊界線干擾，請檢查此視圖。");

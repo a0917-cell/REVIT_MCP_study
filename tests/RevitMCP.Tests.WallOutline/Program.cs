@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -59,6 +60,7 @@ namespace RevitMCP.Tests.WallOutline
             CoreChecks();
             EdgeShiftChecks();
             LocationLineRegression();
+            PlacedAreaReadChecks();
 
             Console.WriteLine();
             Console.WriteLine($"[harness] {_checks - _failures}/{_checks} checks passed");
@@ -290,6 +292,27 @@ namespace RevitMCP.Tests.WallOutline
             Check("core offset toward inside is honoured", -20.0, Invoke("OutlineEdgeShiftMm", "core", 0.0, 210.0, -20.0));
             Check("unknown location rejected", true, ThrowsArgument("OutlineEdgeShiftMm", "finish", 0.0, 200.0, 0.0));
         }
+
+        // ---------- write order ----------
+
+        /// <summary>
+        /// Live 2026-12-24 (Revit 2023): a new Area read 0 before the commit and 68 m2 after it,
+        /// so the tool warned "not enclosed" about a good Area. No transaction can run here, so
+        /// this only pins the order of the two statements in the source.
+        /// </summary>
+        private static void PlacedAreaReadChecks()
+        {
+            Console.WriteLine("Placed Area is read after the commit");
+            string source = File.ReadAllText(OutlineSourcePath());
+            int commit = source.IndexOf("TransactionHelper.CommitOrThrow(trans);", StringComparison.Ordinal);
+            int read = source.IndexOf("placedAreaM2 = Math.Round(", StringComparison.Ordinal);
+            Check("the commit is found once", true, commit >= 0 && commit == source.LastIndexOf("TransactionHelper.CommitOrThrow(trans);", StringComparison.Ordinal));
+            Check("the area read is found once", true, read >= 0 && read == source.LastIndexOf("placedAreaM2 = Math.Round(", StringComparison.Ordinal));
+            Check("the read comes after the commit", true, commit >= 0 && read > commit);
+        }
+
+        private static string OutlineSourcePath([CallerFilePath] string thisFile = "") =>
+            Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile), "..", "..", "MCP", "Core", "Commands", "CommandExecutor.WallOutline.cs"));
 
         // ---------- whole-loop cases ----------
 
