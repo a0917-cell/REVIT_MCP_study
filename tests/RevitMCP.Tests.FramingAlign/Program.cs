@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
 using Autodesk.Revit.DB;
+using Newtonsoft.Json.Linq;
 using RevitMCP.Core;
 using RevitMCP.Tests;
 
@@ -138,11 +141,63 @@ namespace RevitMCP.Tests.FramingAlign
                 isColumn: false, name: "H700x200", maxFace: maxFace,
                 expectAccepted: true, expectMm: -100.0, expectT: true);
 
+            failures += PreviewChecks();
+
             Console.WriteLine();
             Console.WriteLine(failures == 0
                 ? "RESULT: GREEN (all checks passed)"
                 : $"RESULT: RED ({failures} check(s) failed)");
             return failures == 0 ? 0 : 1;
+        }
+
+        /// <summary>
+        /// Preview (2026-12-26): writing needs an explicit dryRun=false, and every end whose
+        /// stored value moves is reported, including skipped ends that were only reset to 0.
+        /// </summary>
+        private static int PreviewChecks()
+        {
+            int failures = 0;
+
+            failures += Check("dryRun omitted -> preview", FramingAlignPreview.IsDryRun(new JObject()));
+            failures += Check("dryRun null -> preview", FramingAlignPreview.IsDryRun(JObject.Parse("{\"dryRun\":null}")));
+            failures += Check("dryRun true -> preview", FramingAlignPreview.IsDryRun(JObject.Parse("{\"dryRun\":true}")));
+            failures += Check("dryRun false -> write", !FramingAlignPreview.IsDryRun(JObject.Parse("{\"dryRun\":false}")));
+
+            failures += Check("same value is not a change", !FramingAlignPreview.ExtensionChanged(Mm(75), Mm(75)));
+            failures += Check("0.01mm noise is not a change", !FramingAlignPreview.ExtensionChanged(Mm(75), Mm(75.01)));
+            failures += Check("0 -> -100mm is a change", FramingAlignPreview.ExtensionChanged(0, Mm(-100)));
+            failures += Check("skipped end reset 75 -> 0 is a change", FramingAlignPreview.ExtensionChanged(Mm(75), 0));
+            failures += Check("no parameter on both sides is not a change", !FramingAlignPreview.ExtensionChanged(null, null));
+
+            // A transaction cannot run here, so the write path is pinned by statement order.
+            string source = File.ReadAllText(SourcePath());
+            int before = Once(source, "var before = ReadFramingEnds(framingElements);");
+            int zero = Once(source, "pr.Set(0.0);");
+            int after = Once(source, "var after = ReadFramingEnds(framingElements);");
+            int rollBack = Once(source, "trans.RollBack();");
+            int commit = Once(source, "trans.Commit()");
+            int guard = source.LastIndexOf("if (dryRun)", Math.Max(rollBack, 0), StringComparison.Ordinal);
+            failures += Check("before is read ahead of the reset to 0", before >= 0 && before < zero);
+            failures += Check("after is read once the values are set, ahead of the rollback", after > zero && after < rollBack);
+            failures += Check("the preview rolls back and only the other branch commits", guard > after && rollBack > guard && commit > rollBack
+                && source.Substring(rollBack, commit - rollBack).Contains("else"));
+
+            return failures;
+        }
+
+        private static int Once(string source, string text)
+        {
+            int i = source.IndexOf(text, StringComparison.Ordinal);
+            return i >= 0 && i == source.LastIndexOf(text, StringComparison.Ordinal) ? i : -1;
+        }
+
+        private static string SourcePath([CallerFilePath] string thisFile = "") =>
+            Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile), "..", "..", "MCP", "Core", "Commands", "CommandExecutor.FramingAlign.cs"));
+
+        private static int Check(string label, bool ok)
+        {
+            Console.WriteLine($"[{(ok ? "PASS" : "FAIL")}] {label}");
+            return ok ? 0 : 1;
         }
 
         private static int Expect(

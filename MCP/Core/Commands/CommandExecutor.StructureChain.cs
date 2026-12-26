@@ -512,7 +512,7 @@ namespace RevitMCP.Core
                 Failures = failures,
                 Next = dryRun
                     ? "確認 Beams 清單後，以 dryRun=false 重跑建立。"
-                    : "樑建好後可跑 align_structural_framing 切齊柱面，再跑 create_floors_from_beams 建樓板。",
+                    : "樑建好後可跑 align_structural_framing 切齊柱面（預設只預覽，dryRun=false 才寫入），再跑 create_floors_from_beams 建樓板。",
             };
         }
 
@@ -702,7 +702,7 @@ namespace RevitMCP.Core
                 Warnings = warnings.Take(50).ToList(),
                 Diagnostics = diagnostics,
                 Next = dryRun
-                    ? "確認 Bays（面積、開口數）後，以 dryRun=false 重跑建立。格子少於預期時，多半是樑沒接上：調大 gapMm 或先跑 align_structural_framing。"
+                    ? "確認 Bays（面積、開口數）後，以 dryRun=false 重跑建立。格子少於預期時，多半是樑沒接上：調大 gapMm 或先跑 align_structural_framing（dryRun=false 才寫入）。"
                     : "樓板與樑、柱的重疊交給 Revit 接合；需要時用 join 工具調整切割順序。",
             };
         }

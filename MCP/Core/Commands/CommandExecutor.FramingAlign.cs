@@ -164,6 +164,24 @@ namespace RevitMCP.Core
         }
     }
 
+    /// <summary>
+    /// align_structural_framing 的預覽判斷。public 的理由同 FramingAlignGeometry：讓外部測試組件能引用。
+    /// </summary>
+    public static class FramingAlignPreview
+    {
+        /// <summary>小於此差值視為沒變（寫入後讀回的浮點誤差）。</summary>
+        public const double CHANGE_TOL_MM = 0.05;
+
+        /// <summary>沒給 dryRun 就是預覽；不給 framingIds 會動到整個視圖，寫入必須明講。</summary>
+        public static bool IsDryRun(JObject parameters) => parameters["dryRun"]?.Value<bool?>() ?? true;
+
+        public static bool ExtensionChanged(double? beforeFeet, double? afterFeet)
+        {
+            if (beforeFeet == null || afterFeet == null) return beforeFeet.HasValue != afterFeet.HasValue;
+            return Math.Abs(afterFeet.Value - beforeFeet.Value) * FramingAlignGeometry.MM_PER_FOOT > CHANGE_TOL_MM;
+        }
+    }
+
     public partial class CommandExecutor
     {
         /// <summary>相接候選超過此數視為繁忙節點：選擇本身就模糊，寧可不動並標記需人工確認。</summary>
@@ -176,6 +194,13 @@ namespace RevitMCP.Core
             public bool IsLink;
         }
 
+        /// <summary>單一樑端目前寫在模型裡的值；null = 參數或接合狀態讀不到。</summary>
+        private sealed class FramingEndState
+        {
+            public double? ExtensionFeet;
+            public bool? JoinAllowed;
+        }
+
         /// <summary>
         /// 自動將結構構架（梁）端點的實體延伸切齊到相接的樑/柱面。
         ///
@@ -184,6 +209,9 @@ namespace RevitMCP.Core
         /// LocationCurve 端點（等於搬動樑本體），同時又把延伸參數歸零，方向性錯誤。
         ///
         /// 演算法與參數承接 pyRevit 版（見 FramingAlignGeometry 的出處說明）。
+        ///
+        /// dryRun（預設 true）走同一條路徑再 RollBack：計算前必須先把延伸歸零並 Regenerate，
+        /// 不開交易就讀不到乾淨的 bbox，另寫一套估算會跟實際寫入的結果不同。
         /// </summary>
         private object AlignStructuralFraming(JObject parameters)
         {
@@ -206,6 +234,8 @@ namespace RevitMCP.Core
             double maxDistanceMm = parameters["maxDistanceMm"] != null ? parameters["maxDistanceMm"].Value<double>() : 700.0;
             double maxFaceFeet = maxDistanceMm / FramingAlignGeometry.MM_PER_FOOT;
 
+            bool dryRun = FramingAlignPreview.IsDryRun(parameters);
+
             bool disallowJoinAtEnds = parameters["disallowJoinAtEnds"] == null || parameters["disallowJoinAtEnds"].Value<bool>();
 
             IdType? viewId = parameters["viewId"]?.Value<IdType>();
@@ -221,7 +251,7 @@ namespace RevitMCP.Core
             List<FamilyInstance> framingElements = CollectFramingElements(doc, targetView, framingIds);
             if (framingElements.Count == 0)
             {
-                return new { Success = true, TotalFramingProcessed = 0, AlignedEndCount = 0, Message = "當前範圍未找到任何結構構架 (Structural Framing)" };
+                return new { Success = true, DryRun = dryRun, TotalFramingProcessed = 0, AlignedEndCount = 0, Message = "當前範圍未找到任何結構構架 (Structural Framing)" };
             }
 
             List<BuiltInCategory> catsToCollect = ResolveTargetCategories(targetCategories);
@@ -231,6 +261,9 @@ namespace RevitMCP.Core
             int manualCount = 0;
             int noCandidateCount = 0;
             var details = new List<object>();
+            List<object> changes;
+
+            var before = ReadFramingEnds(framingElements);
 
             using (Transaction trans = TransactionHelper.Begin(doc, "Align Structural Framing Endpoints"))
             {
@@ -280,23 +313,96 @@ namespace RevitMCP.Core
                         details, ref alignedEndCount, ref manualCount, ref noCandidateCount);
                 }
 
-                if (trans.Commit() != TransactionStatus.Committed)
+                var after = ReadFramingEnds(framingElements);
+                changes = ListFramingEndChanges(framingElements, before, after);
+
+                if (dryRun)
+                {
+                    trans.RollBack();
+                }
+                else if (trans.Commit() != TransactionStatus.Committed)
+                {
                     throw new Exception("交易未提交（Revit 回報錯誤，見 RevitMCP log），構架端點延伸未寫入。");
+                }
             }
 
             return new
             {
                 Success = true,
+                DryRun = dryRun,
                 TotalFramingProcessed = framingElements.Count,
                 AlignedEndCount = alignedEndCount,
                 ManualReviewEndCount = manualCount,
                 NoCandidateEndCount = noCandidateCount,
+                ChangedEndCount = changes.Count,
+                Changes = changes,
                 Details = details,
-                Message = $"完成 {framingElements.Count} 支結構構架處理：切齊 {alignedEndCount} 個端點，"
+                Message = (dryRun ? "【預覽，模型未變更】預計處理 " : "完成 ")
+                        + $"{framingElements.Count} 支結構構架：切齊 {alignedEndCount} 個端點，"
                         + $"{manualCount} 個端點因節點過於繁忙而跳過（需人工確認），"
-                        + $"{noCandidateCount} 個端點找不到相接構材（延伸已歸零）。軸線位置未變動。"
+                        + $"{noCandidateCount} 個端點找不到相接構材。跳過與找不到的端點，延伸都會歸零。"
+                        + $"與原值不同的端點共 {changes.Count} 個，見 Changes。軸線位置不變。",
+                Next = dryRun ? "確認 Changes 後，以相同參數加 dryRun=false 重跑寫入。" : null
             };
         }
+
+        private static Parameter GetFramingExtensionParameter(FamilyInstance framing, int endIndex) =>
+            framing.get_Parameter(endIndex == 0 ? BuiltInParameter.START_EXTENSION : BuiltInParameter.END_EXTENSION)
+                ?? framing.LookupParameter(endIndex == 0 ? "起點延伸" : "終點延伸");
+
+        /// <summary>每支樑兩端的現值，順序與 framingElements 相同。</summary>
+        private static List<FramingEndState[]> ReadFramingEnds(List<FamilyInstance> framingElements)
+        {
+            var states = new List<FramingEndState[]>(framingElements.Count);
+            foreach (var framing in framingElements)
+            {
+                var ends = new FramingEndState[2];
+                for (int end = 0; end < 2; end++)
+                {
+                    var state = new FramingEndState();
+                    Parameter p = GetFramingExtensionParameter(framing, end);
+                    if (p != null && p.StorageType == StorageType.Double) state.ExtensionFeet = p.AsDouble();
+                    try { state.JoinAllowed = StructuralFramingUtils.IsJoinAllowedAtEnd(framing, end); } catch { }
+                    ends[end] = state;
+                }
+                states.Add(ends);
+            }
+            return states;
+        }
+
+        /// <summary>
+        /// 只列真的會變的端點。直接比對模型值而不是沿用 details：跳過的端點、弧形樑也會被
+        /// 第 1 段歸零，details 看不出原本手動設的延伸會消失。
+        /// </summary>
+        private static List<object> ListFramingEndChanges(
+            List<FamilyInstance> framingElements, List<FramingEndState[]> before, List<FramingEndState[]> after)
+        {
+            var changes = new List<object>();
+            for (int i = 0; i < framingElements.Count; i++)
+            {
+                for (int end = 0; end < 2; end++)
+                {
+                    FramingEndState b = before[i][end];
+                    FramingEndState a = after[i][end];
+                    if (!FramingAlignPreview.ExtensionChanged(b.ExtensionFeet, a.ExtensionFeet)
+                        && b.JoinAllowed == a.JoinAllowed) continue;
+
+                    changes.Add(new
+                    {
+                        FramingId = framingElements[i].Id.GetIdValue(),
+                        End = end,
+                        BeforeMm = FeetToRoundedMm(b.ExtensionFeet),
+                        AfterMm = FeetToRoundedMm(a.ExtensionFeet),
+                        JoinAllowedBefore = b.JoinAllowed,
+                        JoinAllowedAfter = a.JoinAllowed
+                    });
+                }
+            }
+            return changes;
+        }
+
+        private static double? FeetToRoundedMm(double? feet) =>
+            feet.HasValue ? Math.Round(feet.Value * FramingAlignGeometry.MM_PER_FOOT, 1) : (double?)null;
 
         private List<FamilyInstance> CollectFramingElements(Document doc, View targetView, List<IdType> framingIds)
         {
@@ -484,9 +590,7 @@ namespace RevitMCP.Core
                     try { StructuralFramingUtils.DisallowJoinAtEnd(framing, endIndex); } catch { }
                 }
 
-                BuiltInParameter bip = endIndex == 0 ? BuiltInParameter.START_EXTENSION : BuiltInParameter.END_EXTENSION;
-                Parameter p = framing.get_Parameter(bip)
-                    ?? framing.LookupParameter(endIndex == 0 ? "起點延伸" : "終點延伸");
+                Parameter p = GetFramingExtensionParameter(framing, endIndex);
 
                 if (p == null || p.IsReadOnly) return;
 

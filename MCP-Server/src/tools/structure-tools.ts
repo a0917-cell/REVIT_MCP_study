@@ -31,7 +31,7 @@ export const structureTools: Tool[] = [
     },
     {
         name: "align_structural_framing",
-        description: "自動將結構構架（梁）端點的實體延伸切齊到相接的樑面或柱面，含連結檔 (RVT Links) 中的構材。只寫起點/終點延伸參數，構架的軸線位置不會被移動。相接構材貫穿本樑（T 接）時退到近端面貼齊；相接構材在此終止（L 轉角）時延伸到遠端面。節點過於繁忙（相接候選超過 4 個）的端點會跳過不動並回報，需人工確認。支援單一/多支構架或當前視圖中的所有結構構架。",
+        description: "自動將結構構架（梁）端點的實體延伸切齊到相接的樑面或柱面，含連結檔 (RVT Links) 中的構材。只寫起點/終點延伸參數，構架的軸線位置不會被移動。相接構材貫穿本樑（T 接）時退到近端面貼齊；相接構材在此終止（L 轉角）時延伸到遠端面。節點過於繁忙（相接候選超過 4 個）的端點會跳過不動並回報，需人工確認。支援單一/多支構架或當前視圖中的所有結構構架。預設只預覽：Changes 列出每個會變的端點與前後延伸值（mm），模型不變；使用者確認後以相同參數加 dryRun=false 才寫入。注意：跳過或找不到相接構材的端點，原有延伸也會歸零。",
         inputSchema: {
             type: "object",
             properties: {
@@ -39,7 +39,8 @@ export const structureTools: Tool[] = [
                 targetCategoryTypes: { type: "array", items: { type: "string" }, description: "可選。對齊目標類別清單，可用值 'framing' / 'column' / 'floor' / 'wall'。預設為 ['framing', 'column']；'floor' 與 'wall' 不在預設內，因為樓板 bbox 中心可能離樑端十幾公尺，實測會把樑對到離譜位置。" },
                 maxDistanceMm: { type: "number", description: "可選。沿樑軸的搜尋窗口（毫米 mm），預設 700.0 mm。此值經真模型校準：容得下相接大梁半寬與 600 柱半寬，同時排除軸線外約 900 mm、實際並未相接的柱。調大可能重新引入該誤判。" },
                 disallowJoinAtEnds: { type: "boolean", description: "可選。對齊後是否自動禁用端點自動接合 (Disallow Join)，避免 Revit 自動縮回，預設為 true。" },
-                viewId: { type: "number", description: "可選。指定視圖 Element ID，預設為當前啟用視圖。" }
+                viewId: { type: "number", description: "可選。指定視圖 Element ID，預設為當前啟用視圖。" },
+                dryRun: { type: "boolean", default: true, description: "true 只預覽，不改模型；false 才寫入延伸。" }
             },
         },
     },

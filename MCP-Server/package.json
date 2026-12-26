@@ -30,6 +30,7 @@
     "test:batch-replace-text-contract": "node scripts/test-batch-replace-text-contract.mjs",
     "test:wall-top-fit-contract": "node scripts/test-wall-top-fit-contract.mjs",
     "test:structure-chain-contract": "node scripts/test-structure-chain-contract.mjs",
+    "test:framing-align-contract": "node scripts/test-framing-align-contract.mjs",
     "test:opening-marks-contract": "node scripts/test-opening-marks-contract.mjs",
     "test:experimental-gate-contract": "node scripts/test-experimental-gate-contract.mjs",
     "test:socket-timeout-contract": "node scripts/test-socket-timeout-contract.mjs",
